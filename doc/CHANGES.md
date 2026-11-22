@@ -2,6 +2,10 @@
 
 This is an (incomplete) list of changes and new features.
 
+## 22-Nov-2026 (0.8.1)
+
+**Stackup reader: four edge cases (`util_stackup_reader.py` 1.10.0):** a `<Layer>` whose `Zmin` and `Zmax` are the same number becomes a sheet also when they are written differently (`"0.4"` and `"0.40"`); before, the text was compared. A negative `<Substrate Offset>` shifts the layers down; before, it was ignored without a message. `<Point>`s of a `<Table>` are sorted by temperature, and two points at the same temperature stop with an error. Two `<Layer>`s with the same `Name` stop with an error; before, the first one was used for `Reference` and ports. None of the stackup files in this repository is affected. The same fixes as in gds2palace 0.12.1. New tests: `tests/test_stackup_reader.py`.
+
 ## 19-Nov-2026 (0.8.0)
 
 **gdstk instead of gdspy:** the GDSII reader uses [gdstk](https://github.com/heitzmann/gdstk) instead of gdspy, which is no longer maintained and whose polygon fracturing could hang. `pip install gds2openEMS` installs gdstk. The results are the same: `read_gds()` on all GDS files shipped in `workflow/` and `more_examples/`, with and without via merging, gives every layer the same area as before. The mirror/offset options of `read_gds()` now also move paths; before, only polygons moved. The same port as gds2palace 0.11 and gds_prepare_for_EM 1.8.
