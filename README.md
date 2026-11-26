@@ -24,12 +24,40 @@ An overview of the EM solver ecosystem (tools and utilities) for IHP SG13 can be
 https://github.com/IHP-GmbH/IHP-Open-PDK/tree/main/ihp-sg13g2/libs.doc/doc
 
 # System requirements
-This workflow is based on the Python workflow for OpenEMS, 
-please refer to https://www.openems.de/  
-and https://docs.openems.de/python/install.html#python-linux-install 
+This workflow is based on the Python interface of [openEMS](https://www.openems.de/), which runs on Linux, Windows and macOS.
 
+openEMS and its Python modules (`openEMS`, `CSXCAD`) are not on PyPI. Install them first, then gds2openEMS **into the same Python environment**. In an environment without openEMS, `pip install gds2openEMS` stops with an error, because pip finds no `openEMS` and `CSXCAD` packages.
 
-In addition to OpenEMS (which includes the CSXCAD Python bindings used directly by this workflow), the Python modules gdstk, shapely, numpy and matplotlib must be installed (gds2openEMS 0.7 and older used gdspy).
+**Linux and macOS:** build openEMS from source with its Python modules. The build script creates a Python environment in the install folder, or uses the one that is active when you call it. From the openEMS documentation, [Install Python Extensions Automatically](https://docs.openems.de/en/latest/install/auto_install.html), which also lists the system packages needed:
+
+```bash
+git clone --recursive https://github.com/thliebig/openEMS-Project.git
+cd openEMS-Project
+./update_openEMS.sh ~/opt/openEMS --python
+source ~/opt/openEMS/venv/bin/activate
+pip install gds2openEMS
+```
+
+**Windows:** download the ready-made openEMS package and unzip it, e.g. to `C:\openEMS` ([Installing Ready-Made Packages](https://docs.openems.de/en/latest/install/package.html)). The package brings the Python modules as wheel files, each for one Python version (named in the file name, e.g. `cp313` for Python 3.13). In the Python environment you want to use ([Install Python Extensions Manually](https://docs.openems.de/en/latest/install/manual_install.html)):
+
+```
+python -m pip install numpy h5py matplotlib
+python -m pip install --no-index --find-links C:\openEMS\python openEMS
+setx CSXCAD_INSTALL_PATH "C:\openEMS"
+pip install gds2openEMS
+```
+
+Open a new command prompt after `setx`. The GPU engine and other features newer than the latest openEMS release need openEMS built from source.
+
+**Check** in that environment, before you look for errors anywhere else:
+
+```
+python -c "import CSXCAD, openEMS, gds2openEMS; print(gds2openEMS.__version__)"
+```
+
+`pip install gds2openEMS` also installs gdstk, shapely, numpy and PySide6 (gds2openEMS 0.7 and older used gdspy). The example scripts plot their results with matplotlib.
+
+gds2openEMS is one of several tools for EM simulation of IHP SG13G2 layouts (KLayout plug-in, FEM workflow with a user interface, layout clean-up, result plots, circuit models). For an overview, see [Which tool for what](https://github.com/VolkerMuehlhaus/gds2palace_ihp_sg13g2/blob/main/doc/toolchain_overview.md).
 
 # Getting the code: pip package vs. local copy
 

@@ -73,14 +73,14 @@ clone, it is [`workflow/modules/`](workflow/modules/).
 |---|---|
 | Overview, installation, examples with result plots | [`README.md`](README.md) |
 | User's guide (workflow, settings, ports, meshing, field dumps, antennas, FAQ) | [`doc/userguide_md_format/Using_OpenEMS_Python_with_IHP_SG13G2_v3.md`](doc/userguide_md_format/Using_OpenEMS_Python_with_IHP_SG13G2_v3.md) (also as PDF in [`doc/`](doc/), generated from the Markdown, see [`doc/pdf_build/`](doc/pdf_build/README.md)) |
-| Installing openEMS and CSXCAD | <https://docs.openems.de/python/install.html>, and "Required software and Python modules" in the user's guide |
+| Installing openEMS and CSXCAD | "Required software and Python modules" in the user's guide, and <https://docs.openems.de/en/latest/install/index.html>. Install gds2openEMS into the Python environment that has openEMS: without it, `pip install gds2openEMS` fails |
 | Change log | [`doc/CHANGES.md`](doc/CHANGES.md) |
 | XML stackup format reference | [`doc/XML_stackup_format.md`](doc/XML_stackup_format.md) |
 | Derived layers (layers computed by boolean operations) | [`doc/derived_layers.md`](doc/derived_layers.md) |
 | Basic example scripts | [`workflow/`](workflow/) |
 | Advanced examples | [`more_examples/README.md`](more_examples/README.md) |
 | Helper scripts (port de-embedding, ...) | [`scripts/README.md`](scripts/README.md) |
-| openEMS itself (FDTD object, NF2FF, ...) | <https://docs.openems.de/python/> |
+| openEMS itself (FDTD object, NF2FF, ...) | <https://docs.openems.de/en/latest/python/python.html> |
 
 ### Code map (read these instead of guessing)
 
