@@ -164,3 +164,37 @@ def test_invalid_datatype_use_stops(tmp_path, kwargs):
     _, xml = write_files(tmp_path, **kwargs)
     with pytest.raises(SystemExit):
         stackup_reader.read_substrate(xml)
+
+
+def dielectric_boxes(tmp_path, capsys, with_boundary_layers):
+    """The <Dielectric> boxes that the model gets: {name: (start, stop)} from the CSX, and what was printed."""
+    pytest.importorskip("CSXCAD")
+    from CSXCAD import ContinuousStructure
+    from gds2openEMS import util_simulation_setup as setup
+    gds, xml = write_files(tmp_path)
+    materials, dielectrics, metals = stackup_reader.read_substrate(xml)
+    boundary_layers = dielectrics.get_boundary_layers() if with_boundary_layers else []
+    # 301 (datatype 0) is read as an extra layer: its shape makes the whole layout larger than the outline on 301/5
+    polygons = gds_reader.read_gds(gds, metals.getlayernumbers() + [301], None, metals,
+                                   gds_boundary_layers=boundary_layers)
+    capsys.readouterr()
+    CSX = ContinuousStructure()
+    setup.addDielectrics_to_CSX(CSX, {}, materials, dielectrics, polygons, 5, addPEC=False, metals_list=metals)
+    boxes = {}
+    for prop in CSX.GetAllProperties():
+        for primitive in prop.GetAllPrimitives():
+            boxes[prop.GetName()] = (tuple(primitive.GetStart()), tuple(primitive.GetStop()))
+    return boxes, capsys.readouterr().out
+
+
+def test_dielectric_box_takes_the_boundary_layer(tmp_path, capsys):
+    # the outline on 301/5 is (-20, -20)..(30, 30), the whole layout (-50, -50)..(50, 50); margin 5
+    boxes, printed = dielectric_boxes(tmp_path, capsys, with_boundary_layers=True)
+    assert boxes["Box"] == ((-25, -25, 0), (35, 35, 10))
+    assert "WARNING" not in printed
+
+
+def test_dielectric_without_boundary_shapes_warns(tmp_path, capsys):
+    boxes, printed = dielectric_boxes(tmp_path, capsys, with_boundary_layers=False)
+    assert boxes["Box"] == ((-55, -55, 0), (55, 55, 10))        # the whole layout, plus margin
+    assert 'Dielectric "Box": no shapes were read on its Boundary layer 301/5' in printed

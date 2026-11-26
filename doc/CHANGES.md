@@ -10,7 +10,15 @@ This is an (incomplete) list of changes and new features.
 
 **Stackup Editor (`stackupEditor`):** the editor has the new columns and dialogs for these features, the same as in setupEM: Priority, Datatype, limits and description for variables, and thermal conductivity lateral and vertical.
 
-**Fix:** a dielectric layer whose material has an empty `Color` was missing in the model.
+**Unknown attributes in a stackup file:** a misspelled attribute, e.g. `DataType="20"` instead of `Datatype="20"`, now gives a warning that names the attribute and the closest known one. Before, it was ignored without a message. The same as in gds2palace 0.13.0.
+
+**Stackup Editor, saving:** a comment in `<Layers>` stays in front of its layer when the layers are sorted; before, all comments moved to the top of the section. The comment about format 3.2 names the features the file uses. The file ends with a newline. In the preview, two dielectrics that overlap with different Priority show their Priority, and a layer in the overlap is drawn once. The same as in setupEM 0.21.0.
+
+**SG13G2 stackups:** `SG13G2_FDTD_300um.xml` and `SG13G2_FDTD_300um_passicut.xml` have a minimum of 25 µm for `total_thickness`.
+
+**Fix, `Boundary` of a `<Dielectric>`:** a dielectric with a `Boundary` layer now takes the size of the shapes on that layer, plus `margin`. Before, `Boundary` had no effect in gds2openEMS: every dielectric got the size of the whole model. The model script must give `read_gds()` the boundary layers: `gds_boundary_layers=dielectrics_list.get_boundary_layers()`. A warning is printed when no shapes were read on a boundary layer.
+
+**Fix:** a dielectric layer whose material has an empty `Color` was missing in the model. A `<Dielectric>` or a layer whose material has no `Color` at all stopped the model setup with a Python error.
 
 ## 19-Nov-2026 (0.8.0)
 

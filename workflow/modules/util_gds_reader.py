@@ -152,8 +152,10 @@ class all_bounding_box_list:
     ymin = self.ymin
     ymax = self.ymax
     if layer is not None:
+      # the stackup reader gives a Boundary layer as text, the boxes are stored by number
+      layer = int(layer)
       if self.bounding_boxes.get(layer) is not None:
-        bbox = self.bounding_boxes[int(layer)]
+        bbox = self.bounding_boxes[layer]
         xmin = bbox.xmin 
         xmax = bbox.xmax
         ymin = bbox.ymin

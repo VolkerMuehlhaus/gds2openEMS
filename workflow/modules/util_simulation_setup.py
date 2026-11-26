@@ -29,7 +29,7 @@ import contextlib
 from . import util_utilities as utilities
 from . import util_resonance_estimation as _resonance_estimation   # name differs from the runSimulation() option
 from . import util_meshlines
-from .util_stackup_reader import PEC_MATERIAL_NAME
+from .util_stackup_reader import PEC_MATERIAL_NAME, layer_text
 
 from CSXCAD import ContinuousStructure
 from CSXCAD import AppCSXCAD_BIN
@@ -555,7 +555,7 @@ def addGeometry_to_CSX (CSX, excite_portnumbers,simulation_ports,FDTD, materials
                             CSX_material = CSX.AddMaterial(material.name, kappa=material.sigma, epsilon=material.eps)
                         CSX_materials_list.update({materialname: CSX_material})
                         # set color for IHP layers, if available, so that we see that color in AppCSXCAD 3D view
-                        if material.color != "":
+                        if material.color:   # None without a Color attribute
                             CSX_material.SetColor('#' + material.color, 255)  # transparency value 255 = solid
 
                     # add Polygon to CSX
@@ -659,10 +659,14 @@ def addDielectrics_to_CSX (CSX, CSX_materials_list,  materials_list, dielectrics
         CSX_material = CSX.AddMaterial(materialname, kappa=material.sigma, epsilon=material.eps)
         CSX_materials_list.update({materialname: CSX_material})
         # set color for IHP layers, if available
-        if material.color != "":
+        if material.color:   # None without a Color attribute
             CSX_material.SetColor('#' + material.color, 20)  # transparency value 20, very transparent
 
         # now that we have a CSX material, add the dielectric body (substrate, oxide etc)
+        if dielectric.gdsboundary is not None and int(dielectric.gdsboundary) not in allpolygons.bounding_box.bounding_boxes:
+            print(f'WARNING: Dielectric "{dielectric.name}": no shapes were read on its Boundary layer '
+                  f'{layer_text(int(dielectric.gdsboundary))}, so it gets the size of the whole model. Draw its outline on '
+                  f'that layer and give read_gds() gds_boundary_layers=dielectrics_list.get_boundary_layers().')
         bbox_xmin, bbox_xmax, bbox_ymin, bbox_ymax = allpolygons.bounding_box.get_layer_bounding_box(dielectric.gdsboundary)
         start = [bbox_xmin - margin_xmin, bbox_ymin - margin_ymin, dielectric.zmin]
         stop = [bbox_xmax + margin_xmax, bbox_ymax + margin_ymax, dielectric.zmax]

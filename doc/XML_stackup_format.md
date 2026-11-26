@@ -129,6 +129,12 @@ With an explicit boundary layer instead of the full domain:
 <Dielectric Name="Package" Material="MoldCompound" Thickness="500" Boundary="299"/>
 ```
 
+The model script must read the boundary layers from the layout: give `read_gds()` the argument
+`gds_boundary_layers=dielectrics_list.get_boundary_layers()`. The dielectric then takes the
+bounding box of the shapes on that layer, plus `margin`. If no shapes were read on the layer,
+the dielectric gets the size of the whole model and a warning is printed (gds2openEMS 0.8.1 and
+newer; before, `Boundary` had no effect).
+
 #### Reference-relative positioning (Dielectrics)
 
 Like `<Layer>`'s `Reference` (below), but Dielectrics keep `Thickness` as their primary size
