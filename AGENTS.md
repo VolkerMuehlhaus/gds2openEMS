@@ -101,7 +101,10 @@ clone, it is [`workflow/modules/`](workflow/modules/).
   `$$$CONTEXT_INFO$$$` (gds2openEMS 0.8 and newer; before, the first top-level
   cell). Hierarchy is flattened.
 - Only the layer numbers in `layerlist` and the datatypes in `purposelist` are
-  read. IHP drawing data is datatype 0: use `purposelist=[0]`.
+  read. IHP drawing data is datatype 0: use `purposelist=[0]`. A stackup layer
+  with a `Datatype` in the XML is read from that datatype instead, whatever
+  `purposelist` says (stackup reader 1.11.0 and newer). `read_gds()` prints a note
+  when shapes on a stackup layer's number are not read: check it.
 - Units: the GDSII coordinates are used as they are, in units of
   `settings['unit']` (normally `1e-6`, i.e. microns).
 - **Ports** and **field dump boxes** are polygons on extra layers that are not

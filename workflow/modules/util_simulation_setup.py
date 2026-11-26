@@ -438,11 +438,80 @@ def _apply_fill_factor_correction (allpolygons, materials_list, metals_list, fil
     return True
 
 
+# CSXCAD primitive priorities: where primitives overlap, the higher one gives the material. With Priority 0
+# everywhere (stackup files without Priority) the values are the ones used before Priority existed.
+CSX_PRIORITY_DIELECTRIC = 10          # <Dielectric> boxes
+CSX_PRIORITY_DRAWN_DIELECTRIC = 11    # <Layer Type="dielectric">: over the <Dielectric>s, below all metals
+CSX_PRIORITY_VIA = 50
+CSX_PRIORITY_CONDUCTOR = 200          # also a conductor layer with a dielectric material (e.g. MIM dielectric)
+CSX_PRIORITY_PEC_BOTTOM = 255
+
+
+def _ordered_values (keys, anchors):
+    """CSXCAD priorities for sorted (Priority, rank) keys: the anchor keys keep their values, keys below the
+    lowest anchor count down from it, keys above the highest anchor count up from it."""
+    values = dict(anchors)
+    lowest, highest = min(anchors), max(anchors)
+    for i, key in enumerate(sorted((k for k in keys if k < lowest), reverse=True)):
+        values[key] = anchors[lowest] - 1 - i
+    for i, key in enumerate(sorted(k for k in keys if k > highest)):
+        values[key] = anchors[highest] + 1 + i
+    return values
+
+
+def csx_priorities (dielectrics_list, metals_list=None):
+    """CSXCAD priority of every <Dielectric> and <Layer> by name, from their Priority (stackup reader 1.11.0):
+    the higher Priority wins where volumes overlap, equal Priority keeps the built-in order. Dielectrics (the
+    <Dielectric>s and drawn dielectric layers) are always below vias and conductors, sheets always at the top
+    of the metals. Returns (priority by name, priority of sheets)."""
+    def priority (item):
+        return getattr(item, 'priority', 0)    # a reader from before Priority existed
+
+    metals = list(metals_list.metals) if metals_list is not None else []
+    dielectric_keys = {(priority(d), 0) for d in dielectrics_list.dielectrics}
+    dielectric_keys |= {(priority(m), 1) for m in metals if m.is_dielectric and not m.is_sheet}
+    metal_keys = {(priority(m), 0 if m.is_via else 1) for m in metals if not (m.is_dielectric or m.is_sheet)}
+    dielectric_values = _ordered_values(dielectric_keys, {(0, 0): CSX_PRIORITY_DIELECTRIC,
+                                                          (0, 1): CSX_PRIORITY_DRAWN_DIELECTRIC})
+    metal_values = _ordered_values(metal_keys, {(0, 0): CSX_PRIORITY_VIA, (0, 1): CSX_PRIORITY_CONDUCTOR})
+    sheet_value = max(metal_values.values())
+    if (min(dielectric_values.values()) < 0 or max(dielectric_values.values()) >= min(metal_values.values())
+            or sheet_value >= CSX_PRIORITY_PEC_BOTTOM):
+        print('ERROR: too many different Priority values in the stackup for openEMS: dielectrics need CSXCAD '
+              f'priorities {min(dielectric_values.values())}..{max(dielectric_values.values())}, metals '
+              f'{min(metal_values.values())}..{sheet_value}; they must fit into 0..{CSX_PRIORITY_PEC_BOTTOM - 1} '
+              'with the dielectrics below the metals.')
+        exit(1)
+
+    by_name = {d.name: dielectric_values[(priority(d), 0)] for d in dielectrics_list.dielectrics}
+    for m in metals:
+        if m.is_sheet:
+            by_name[m.name] = sheet_value
+        elif m.is_dielectric:
+            by_name[m.name] = dielectric_values[(priority(m), 1)]
+        else:
+            by_name[m.name] = metal_values[(priority(m), 0 if m.is_via else 1)]
+    return by_name, sheet_value
+
+
+def _warn_equal_priority_overlaps (boxes):
+    """boxes: (name, priority, (xmin, ymin, zmin, xmax, ymax, zmax)) of the <Dielectric> boxes. Two that overlap with
+    the same Priority have no defined winner in CSXCAD."""
+    tolerance = 1e-6
+    for i, (name_a, priority_a, a) in enumerate(boxes):
+        for name_b, priority_b, b in boxes[i + 1:]:
+            if priority_a == priority_b and all(min(a[k + 3], b[k + 3]) - max(a[k], b[k]) > tolerance for k in range(3)):
+                print(f'WARNING: Dielectrics "{name_a}" and "{name_b}" overlap and have the same Priority '
+                      f'({priority_a}): which one fills the overlap is not defined. Give one of them a higher Priority.')
+
+
 def addGeometry_to_CSX (CSX, excite_portnumbers,simulation_ports,FDTD, materials_list, dielectrics_list, metals_list, allpolygons, fill_factor_correction=False):
 # Add polygons   
 
     # hold CSX material definitions, but only for stackup materials that are actually used
     CSX_materials_list = {}
+    # CSXCAD priority per layer name, from Priority in the stackup (see csx_priorities())
+    priority_by_name, _ = csx_priorities(dielectrics_list, metals_list)
 
     # add geometries on metal and via layers
     for poly in allpolygons.polygons:
@@ -491,12 +560,10 @@ def addGeometry_to_CSX (CSX, excite_portnumbers,simulation_ports,FDTD, materials
 
                     # add Polygon to CSX
                     # remember value for optional easyMesh meshing algorithm, which works on CSX polygons rather than our GDS polygons
-                    # use different prio for metal and via here, because easyMesh evaluates that to prioritize closely spaced edges
+                    # vias and metals have different priorities (50 and 200 without Priority in the stackup), also because
+                    # easyMesh evaluates that to prioritize closely spaced edges
                     for points in point_sets:
-                        if metal.is_via:
-                            p = CSX_material.AddLinPoly(priority=50, points=points, norm_dir ='z', elevation=metal.zmin, length=metal.thickness)
-                        else:
-                            p = CSX_material.AddLinPoly(priority=200, points=points, norm_dir ='z', elevation=metal.zmin, length=metal.thickness)
+                        p = CSX_material.AddLinPoly(priority=priority_by_name[metal.name], points=points, norm_dir ='z', elevation=metal.zmin, length=metal.thickness)
                         poly.CSXpoly = p
 
                 else:
@@ -533,7 +600,7 @@ def addGeometry_to_CSX (CSX, excite_portnumbers,simulation_ports,FDTD, materials
                     # add Polygon to CSX but no thickness
                     # remember value for MA meshing algorithm, which works on CSX polygons rather than our GDS polygons
                     for points in point_sets:
-                        p = CSX_material.AddLinPoly(priority=200, points=points, norm_dir ='z', elevation=metal.zmin, length=0)
+                        p = CSX_material.AddLinPoly(priority=priority_by_name[metal.name], points=points, norm_dir ='z', elevation=metal.zmin, length=0)
                         poly.CSXpoly = p
 
                 
@@ -567,11 +634,14 @@ def get_margins (margin):
 
     
 
-def addDielectrics_to_CSX (CSX, CSX_materials_list,  materials_list, dielectrics_list, allpolygons, margin, addPEC):
+def addDielectrics_to_CSX (CSX, CSX_materials_list,  materials_list, dielectrics_list, allpolygons, margin, addPEC, metals_list=None):
 # Add dielectric layers (these extend through simulation area and have no polygons in GDSII)
+# metals_list: for the CSXCAD priorities (csx_priorities()), only needed with Priority in the stackup
 
     # margin defined by user can be single value or list, get that now
     margin_xmin, margin_xmax, margin_ymin, margin_ymax= get_margins (margin)
+    priority_by_name, _ = csx_priorities(dielectrics_list, metals_list)
+    boxes = []
 
     for dielectric in dielectrics_list.dielectrics:
         # get CSX material object for this dielectric layers material name
@@ -593,15 +663,20 @@ def addDielectrics_to_CSX (CSX, CSX_materials_list,  materials_list, dielectrics
             CSX_material.SetColor('#' + material.color, 20)  # transparency value 20, very transparent
 
         # now that we have a CSX material, add the dielectric body (substrate, oxide etc)
-            bbox_xmin, bbox_xmax, bbox_ymin, bbox_ymax = allpolygons.bounding_box.get_layer_bounding_box(dielectric.gdsboundary)
-            CSX_material.AddBox(priority=10, start=[bbox_xmin - margin_xmin, bbox_ymin - margin_ymin, dielectric.zmin], stop=[bbox_xmax + margin_xmax, bbox_ymax + margin_ymax, dielectric.zmax])
+        bbox_xmin, bbox_xmax, bbox_ymin, bbox_ymax = allpolygons.bounding_box.get_layer_bounding_box(dielectric.gdsboundary)
+        start = [bbox_xmin - margin_xmin, bbox_ymin - margin_ymin, dielectric.zmin]
+        stop = [bbox_xmax + margin_xmax, bbox_ymax + margin_ymax, dielectric.zmax]
+        CSX_material.AddBox(priority=priority_by_name[dielectric.name], start=start, stop=stop)
+        boxes.append((dielectric.name, getattr(dielectric, 'priority', 0), tuple(start + stop)))
+
+    _warn_equal_priority_overlaps(boxes)
 
     # Optional: add a layer of PEC with zero thickness below stackup
     # This is useful if we have air layer around for absorbing boundaries (antenna simulation)
     if addPEC:
         PEC = CSX.AddMetal( 'PEC_bottom' )
         PEC.SetColor("#ffffff", 50) 
-        PEC.AddBox(priority=255, start=[bbox_xmin - margin_xmin, bbox_ymin - margin_ymin, 0], stop=[bbox_xmax + margin_xmax, bbox_ymax + margin_ymax, 0])
+        PEC.AddBox(priority=CSX_PRIORITY_PEC_BOTTOM, start=[bbox_xmin - margin_xmin, bbox_ymin - margin_ymin, 0], stop=[bbox_xmax + margin_xmax, bbox_ymax + margin_ymax, 0])
 
     return CSX, CSX_materials_list  
 
@@ -1079,7 +1154,7 @@ def setupSimulation (excite_portnumbers=None,
 
     # add geometries and return list of used materials
     CSX, CSX_materials_list = addGeometry_to_CSX (CSX, excite_portnumbers,simulation_ports,FDTD, materials_list, dielectrics_list, metals_list, allpolygons, fill_factor_correction)
-    CSX, CSX_materials_list = addDielectrics_to_CSX (CSX, CSX_materials_list,  materials_list, dielectrics_list, allpolygons, margin, addPEC=False)
+    CSX, CSX_materials_list = addDielectrics_to_CSX (CSX, CSX_materials_list,  materials_list, dielectrics_list, allpolygons, margin, addPEC=False, metals_list=metals_list)
 
     # add ports, return CSX and port metadata for saving to JSON
     CSX = addPorts_to_CSX (CSX, excite_portnumbers,simulation_ports,FDTD, materials_list, dielectrics_list, metals_list, allpolygons)

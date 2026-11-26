@@ -36,7 +36,7 @@ stackup) and [`SG13G2_with_resistors_200um.xml`](../more_examples/resistors_sg13
 
 `schemaVersion` doesn't change how the reader parses a file (no attribute's meaning branches
 on it) — but `read_substrate()` does print a warning if a file declares a `schemaVersion`
-newer than `util_stackup_reader.SUPPORTED_SCHEMA_VERSION` (currently `"3.0"`), since such a
+newer than `util_stackup_reader.SUPPORTED_SCHEMA_VERSION` (currently `"3.2"`), since such a
 file may use attributes this version of the reader doesn't know about yet.
 
 ## `<Materials>`
@@ -60,6 +60,7 @@ elements later in the file.
 | `Density`                   | no       | `1`     | Mass density, used by thermal simulation setup. |
 | `ThermalConductivity`        | no       | `0`     | Constant thermal conductivity, used by thermal simulation setup. |
 | `ThermalConductivityTable`   | no       | —       | Name of a `<Table>` (see [Tables](#tables-thermal-conductivity) below) to use instead of a constant value, for temperature-dependent conductivity. |
+| `ThermalConductivity.xy`, `ThermalConductivity.z`, `ThermalConductivityTable.xy`, `ThermalConductivityTable.z` | no | — | Thermal conductivity per direction: lateral (x, y) and vertical (z), instead of the plain attributes for that direction (`schemaVersion="3.2"`, stackup reader 1.11.0). Read and checked like in gds2palace, so both readers accept the same files; openEMS doesn't use thermal values. See "Direction-dependent thermal conductivity" in gds2palace's `XML_stackup_format.md`. |
 | `Color`                     | no       | —       | Hex RGB color (no `#`), used for 3D preview / GUI display. |
 
 > **Built-in default `"AIR"`:** if the file has no `<Material Name="AIR">` entry, one is added
@@ -106,6 +107,8 @@ a `<Dielectric>`, in the order they take priority:
 | `Reference`     | no       | —       | Name of another `<Dielectric>` to position this one relative to. |
 | `ReferenceEdge` | no       | `Top`   | `Top` or `Bottom` (case-insensitive). Only meaningful with `Reference` set. |
 | `Boundary`      | no       | —       | GDSII layer number that defines this dielectric's finite (x,y) extent in the model. Optional — omit for a dielectric that simply fills the whole simulation domain. |
+| `Datatype` (on `<Layer>` and `<Operand>`), `BoundaryDatatype` | no | — | The GDS datatype a layer is read from (`schemaVersion="3.2"`, stackup reader 1.11.0), whatever datatype list `read_gds()` gets; two layers can then share one GDS layer number. See "Datatype" in gds2palace's `XML_stackup_format.md`. |
+| `Priority`      | no       | `0`     | Where volumes overlap, the higher Priority keeps the overlap (`schemaVersion="3.2"`, stackup reader 1.11.0), also on `<Layer>`. Dielectrics among themselves, vias and conductors among themselves; metals always win over dielectrics. It sets the CSXCAD priority: with Priority 0 everywhere the values used before (`<Dielectric>` 10, via 50, conductor 200); a drawn dielectric layer gets 11 (before 200). Overlapping `<Dielectric>`s with the same Priority print a warning. See "Priority: overlapping volumes" in gds2palace's `XML_stackup_format.md`. |
 
 \* `Thickness` is required unless `Zmin`/`Zmax` are both given (absolute mode), or `Zmax` is
 given (`Reference` mode).

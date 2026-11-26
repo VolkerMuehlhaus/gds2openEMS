@@ -2,9 +2,13 @@
 
 This is an (incomplete) list of changes and new features.
 
-## 22-Nov-2026 (0.8.1)
+## 22-25-Nov-2026 (0.8.1)
+
+**Stackup format 3.2:** stackup files can use the new features of gds2palace 0.13.0: limits for stackup variables (minimum/maximum or a list of allowed values), `Priority`, which sets the material used where volumes overlap, and `Datatype` per stackup layer, so that a metal and a keepout can share one GDS layer number. Existing stackups give the same models as before. Thermal conductivity per direction is read but not used by openEMS.
 
 **Stackup reader: four edge cases (`util_stackup_reader.py` 1.10.0):** a `<Layer>` whose `Zmin` and `Zmax` are the same number becomes a sheet also when they are written differently (`"0.4"` and `"0.40"`); before, the text was compared. A negative `<Substrate Offset>` shifts the layers down; before, it was ignored without a message. `<Point>`s of a `<Table>` are sorted by temperature, and two points at the same temperature stop with an error. Two `<Layer>`s with the same `Name` stop with an error; before, the first one was used for `Reference` and ports. None of the stackup files in this repository is affected. The same fixes as in gds2palace 0.12.1. New tests: `tests/test_stackup_reader.py`.
+
+**Fix:** a dielectric layer whose material has an empty `Color` was missing in the model.
 
 ## 19-Nov-2026 (0.8.0)
 
