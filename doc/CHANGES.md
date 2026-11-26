@@ -8,6 +8,8 @@ This is an (incomplete) list of changes and new features.
 
 **Stackup reader: four edge cases (`util_stackup_reader.py` 1.10.0):** a `<Layer>` whose `Zmin` and `Zmax` are the same number becomes a sheet also when they are written differently (`"0.4"` and `"0.40"`); before, the text was compared. A negative `<Substrate Offset>` shifts the layers down; before, it was ignored without a message. `<Point>`s of a `<Table>` are sorted by temperature, and two points at the same temperature stop with an error. Two `<Layer>`s with the same `Name` stop with an error; before, the first one was used for `Reference` and ports. None of the stackup files in this repository is affected. The same fixes as in gds2palace 0.12.1. New tests: `tests/test_stackup_reader.py`.
 
+**Stackup Editor (`stackupEditor`):** the editor has the new columns and dialogs for these features, the same as in setupEM: Priority, Datatype, limits and description for variables, and thermal conductivity lateral and vertical.
+
 **Fix:** a dielectric layer whose material has an empty `Color` was missing in the model.
 
 ## 19-Nov-2026 (0.8.0)
