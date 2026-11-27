@@ -58,7 +58,7 @@ from PySide6.QtWidgets import (
 )
 from PySide6.QtGui import (
     QColor, QFontMetrics, QKeySequence, QAction, QFontDatabase,
-    QSyntaxHighlighter, QTextCharFormat, QFont,
+    QSyntaxHighlighter, QTextCharFormat, QFont, QShortcut,
     QPalette, QPixmap, QPainter, QPen, QPolygonF, QIcon,
 )
 from PySide6.QtCore import Qt, QTimer, Signal, QStringListModel, QSettings, QEvent, QRect, QPointF, QRectF
@@ -1655,6 +1655,12 @@ class StackupPreviewWindow(QWidget):
 
         layout.addWidget(vector_widget)
         self.setLayout(layout)
+
+        # Ctrl+C copies the stackup cross-section to the clipboard as an image -
+        # window-scoped (default QShortcut context) so it fires regardless of which
+        # child widget currently has focus
+        QShortcut(QKeySequence.Copy, self).activated.connect(
+            lambda: QApplication.clipboard().setPixmap(vector_widget.grab()))
 
     def closeEvent(self, event):
         event.ignore()
@@ -3869,22 +3875,27 @@ class StackupEditorWindow(QDialog):
 
     def _on_dielectrics_row_selected(self):
         """Table -> preview: a Dielectric Stack row was selected - highlight the
-           matching slab in the preview."""
+           matching slab in the preview. A deselected table (row < 0) clears the
+           preview selection too."""
         row = self.dielectrics_editor.table.currentRow()
         if 0 <= row < len(self.dielectrics_editor.row_elements):
             name = self.dielectrics_editor.row_elements[row].get("Name")
             if name:
                 self.vector_widget.select_element("dielectric", name)
+        else:
+            self.vector_widget.scene().clearSelection()
 
     def _on_layers_row_selected(self):
         """Table -> preview: a Layers row was selected - highlight the matching
-           metal/via/sheet box in the preview."""
+           metal/via/sheet box in the preview. A deselected table (row < 0) clears
+           the preview selection too."""
         row = self.layers_editor.table.currentRow()
         if 0 <= row < len(self.layers_editor.row_elements):
             name = self.layers_editor.row_elements[row].get("Name")
             if name:
                 self.vector_widget.select_element("layer", name)
-        self.vector_widget.update()
+        else:
+            self.vector_widget.scene().clearSelection()
 
     def _refresh_validation_status(self, errors, warnings=None):
         warnings = warnings or []
@@ -3989,6 +4000,15 @@ class _StandaloneMainWindow:
         return ""
 
 
+def _package_version():
+    """Version of the gds2openEMS package this editor belongs to."""
+    try:
+        import gds2openEMS
+        return gds2openEMS.__version__
+    except Exception:       # noqa: BLE001 - the version is only shown
+        return "unknown"
+
+
 def main():
     """Run the openEMS Stackup Editor as a standalone application - this is for
        editing/inspecting an openEMS-format stackup file on its own, with no
@@ -3996,6 +4016,12 @@ def main():
        the permittivity/sheet-resistance-based defaults from editor_common.py (see
        _StandaloneMainWindow).
     """
+    # arguments first: --help, --version and a wrong argument need no display
+    parser = argparse.ArgumentParser(prog="stackupEditor", description="Standalone stackup XML editor")
+    parser.add_argument("xmlfile", nargs="?", default=None, help="stackup XML file to open")
+    parser.add_argument("--version", action="version", version=f"%(prog)s (gds2openEMS {_package_version()})")
+    args = parser.parse_args()
+
     app = QApplication(sys.argv)
 
     # Pin a light color scheme so the preview's light fills and any light field
@@ -4011,10 +4037,6 @@ def main():
         # without this, Qt's default style on Windows looks visibly different
         # (fonts/widget chrome) from the platform-native style
         app.setStyle(QStyleFactory.create("Windows"))
-
-    parser = argparse.ArgumentParser(description="Standalone stackup XML editor")
-    parser.add_argument("xmlfile", nargs="?", default=None, help="stackup XML file to open")
-    args = parser.parse_args()
 
     window = StackupEditorWindow(_StandaloneMainWindow(), initial_filename=args.xmlfile)
     window.show()

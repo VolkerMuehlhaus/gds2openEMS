@@ -14,6 +14,8 @@ This is an (incomplete) list of changes and new features.
 
 **Stackup Editor, saving:** a comment in `<Layers>` stays in front of its layer when the layers are sorted; before, all comments moved to the top of the section. The comment about format 3.2 names the features the file uses. The file ends with a newline. In the preview, two dielectrics that overlap with different Priority show their Priority, and a layer in the overlap is drawn once. The same as in setupEM 0.21.0.
 
+**Stackup Editor, from setupEM's editor:** Ctrl+C in the preview window copies the cross-section to the clipboard as an image. Deselecting a row in the Layers or Dielectric Stack table clears the highlight in the preview. `stackupEditor --version` prints the version.
+
 **SG13G2 stackups:** `SG13G2_FDTD_300um.xml` and `SG13G2_FDTD_300um_passicut.xml` have a minimum of 25 µm for `total_thickness`.
 
 **Fix, `Boundary` of a `<Dielectric>`:** a dielectric with a `Boundary` layer now takes the size of the shapes on that layer, plus `margin`. Before, `Boundary` had no effect in gds2openEMS: every dielectric got the size of the whole model. The model script must give `read_gds()` the boundary layers: `gds_boundary_layers=dielectrics_list.get_boundary_layers()`. A warning is printed when no shapes were read on a boundary layer.
