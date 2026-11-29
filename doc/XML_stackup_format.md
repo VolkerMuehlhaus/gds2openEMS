@@ -36,7 +36,7 @@ stackup) and [`SG13G2_with_resistors_200um.xml`](../more_examples/resistors_sg13
 
 `schemaVersion` doesn't change how the reader parses a file (no attribute's meaning branches
 on it) — but `read_substrate()` does print a warning if a file declares a `schemaVersion`
-newer than `util_stackup_reader.SUPPORTED_SCHEMA_VERSION` (currently `"3.0"`), since such a
+newer than `util_stackup_reader.SUPPORTED_SCHEMA_VERSION` (currently `"3.2"`), since such a
 file may use attributes this version of the reader doesn't know about yet.
 
 ## `<Materials>`
@@ -60,6 +60,7 @@ elements later in the file.
 | `Density`                   | no       | `1`     | Mass density, used by thermal simulation setup. |
 | `ThermalConductivity`        | no       | `0`     | Constant thermal conductivity, used by thermal simulation setup. |
 | `ThermalConductivityTable`   | no       | —       | Name of a `<Table>` (see [Tables](#tables-thermal-conductivity) below) to use instead of a constant value, for temperature-dependent conductivity. |
+| `ThermalConductivity.xy`, `ThermalConductivity.z`, `ThermalConductivityTable.xy`, `ThermalConductivityTable.z` | no | — | Thermal conductivity per direction: lateral (x, y) and vertical (z), instead of the plain attributes for that direction (`schemaVersion="3.2"`, stackup reader 1.11.0). Read and checked like in gds2palace, so both readers accept the same files; openEMS doesn't use thermal values. See "Direction-dependent thermal conductivity" in gds2palace's `XML_stackup_format.md`. |
 | `Color`                     | no       | —       | Hex RGB color (no `#`), used for 3D preview / GUI display. |
 
 > **Built-in default `"AIR"`:** if the file has no `<Material Name="AIR">` entry, one is added
@@ -106,6 +107,8 @@ a `<Dielectric>`, in the order they take priority:
 | `Reference`     | no       | —       | Name of another `<Dielectric>` to position this one relative to. |
 | `ReferenceEdge` | no       | `Top`   | `Top` or `Bottom` (case-insensitive). Only meaningful with `Reference` set. |
 | `Boundary`      | no       | —       | GDSII layer number that defines this dielectric's finite (x,y) extent in the model. Optional — omit for a dielectric that simply fills the whole simulation domain. |
+| `Datatype` (on `<Layer>` and `<Operand>`), `BoundaryDatatype` | no | — | The GDS datatype a layer is read from (`schemaVersion="3.2"`, stackup reader 1.11.0), whatever datatype list `read_gds()` gets; two layers can then share one GDS layer number. See "Datatype" in gds2palace's `XML_stackup_format.md`. |
+| `Priority`      | no       | `0`     | Where volumes overlap, the higher Priority keeps the overlap (`schemaVersion="3.2"`, stackup reader 1.11.0), also on `<Layer>`. Dielectrics among themselves, vias and conductors among themselves; metals always win over dielectrics. It sets the CSXCAD priority: with Priority 0 everywhere the values used before (`<Dielectric>` 10, via 50, conductor 200); a drawn dielectric layer gets 11 (before 200). Overlapping `<Dielectric>`s with the same Priority print a warning. See "Priority: overlapping volumes" in gds2palace's `XML_stackup_format.md`. |
 
 \* `Thickness` is required unless `Zmin`/`Zmax` are both given (absolute mode), or `Zmax` is
 given (`Reference` mode).
@@ -125,6 +128,12 @@ With an explicit boundary layer instead of the full domain:
 ```xml
 <Dielectric Name="Package" Material="MoldCompound" Thickness="500" Boundary="299"/>
 ```
+
+The model script must read the boundary layers from the layout: give `read_gds()` the argument
+`gds_boundary_layers=dielectrics_list.get_boundary_layers()`. The dielectric then takes the
+bounding box of the shapes on that layer, plus `margin`. If no shapes were read on the layer,
+the dielectric gets the size of the whole model and a warning is printed (gds2openEMS 0.8.1 and
+newer; before, `Boundary` had no effect).
 
 #### Reference-relative positioning (Dielectrics)
 
@@ -167,7 +176,8 @@ specific GDSII layer numbers instead of being implied by the dielectric stack.
 
 An optional `<Substrate Offset="..."/>` element shifts the z-position of every `<Layer>` by
 a fixed amount (used e.g. to place the drawn stack on top of a backside/substrate region
-that is itself modeled with negative z).
+that is itself modeled with negative z). A negative `Offset` shifts the layers down
+(stackup reader 1.10.0 and newer; before, it was ignored).
 
 | Attribute | Required | Default | Description |
 |-----------|----------|---------|--------------|
@@ -175,7 +185,7 @@ that is itself modeled with negative z).
 | `Type`    | yes      | —       | `conductor`, `via`, `dielectric`, or `sheet` (see below). |
 | `Material`| yes      | —       | References a `<Material>` by name, or the reserved keyword `"PEC"` (see below). |
 | `Zmin`    | yes      | —       | Bottom z-position — absolute, or an offset from `Reference`'s edge if `Reference` is set (see below). |
-| `Zmax`    | yes      | —       | Top z-position, same absolute-vs-offset rule as `Zmin`. Equal to `Zmin` forces `Type` to `sheet` regardless of the stated `Type`. |
+| `Zmax`    | yes      | —       | Top z-position, same absolute-vs-offset rule as `Zmin`. Equal to `Zmin` forces `Type` to `sheet` regardless of the stated `Type`; the numbers are compared, so `Zmin="0.4" Zmax="0.40"` is a sheet too (stackup reader 1.10.0 and newer). |
 | `Layer`   | yes      | —       | GDSII layer number. Also used as the target layer number for a [derived layer](#derivedlayers-boolean-operations-on-layers), in which case its geometry does not need to exist directly in the GDSII file. |
 | `Reference` | no     | —       | Name of another `<Dielectric>` or `<Layer>` to position this layer relative to. When set, `Zmin`/`Zmax` are reinterpreted as offsets from the resolved reference edge instead of absolute z (positive = up). Dielectric and Layer names share one namespace for this lookup, so a name must not exist as both. |
 | `ReferenceEdge` | no | `Top`   | `Top` or `Bottom` (case-insensitive). Only meaningful with `Reference` set. For a `<Dielectric>` target: its top/bottom z. For a `<Layer>` target: its `Zmax`/`Zmin`. |
@@ -227,8 +237,8 @@ regardless of file order).
 Two rules apply:
 
 - **Shared namespace**: `Reference` is looked up against `<Dielectric>` names and `<Layer>`
-  names together, so a name must not exist as both — and `<Layer>` names must be unique (unlike
-  the general case, this is enforced when `Reference` is used).
+  names together, so a name must not exist as both. Two `<Layer>`s with the same `Name` stop
+  the reader with an error (stackup reader 1.10.0 and newer).
 - **Mutual exclusivity with `<Substrate Offset="...">`**: a file must not mix
   `Reference`-based `<Layer>` positioning with a nonzero `<Substrate Offset="...">` — it would
   be ambiguous whether the offset applies before or after reference resolution. Use `Reference`
@@ -309,6 +319,10 @@ constant `ThermalConductivity`).
 <Material Name="Substrate" Type="Semiconductor" Permittivity="11.9" Conductivity="2.0"
           ThermalConductivityTable="Si_k_vs_T" Color="01e0ff"/>
 ```
+
+The reader sorts the `<Point>`s by `Temperature` (stackup reader 1.10.0 and newer), so their
+order in the file doesn't matter. Two points at the same temperature stop the reader with an
+error.
 
 ## What `read_substrate()` returns
 

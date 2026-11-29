@@ -2,6 +2,28 @@
 
 This is an (incomplete) list of changes and new features.
 
+## 22-29-Nov-2026 (0.8.1, released 29-Nov-2026)
+
+**Fix, holes in merged shapes (`util_gds_reader.py` 1.3.1):** where shapes are merged (via arrays with `merge_polygon_size`, derived layers), a hole of the merged shape could come out filled. The geometry library (gdstk 1.0.2) returned it as a separate polygon in some unions of many shapes, which became metal. The same fix as in gds2palace (reader 1.3.5) and gds_prepare_for_EM 1.9.1.
+
+**Stackup format 3.2:** stackup files can use the new features of gds2palace 0.13.0: limits for stackup variables (minimum/maximum or a list of allowed values), `Priority`, which sets the material used where volumes overlap, and `Datatype` per stackup layer, so that a metal and a keepout can share one GDS layer number. Existing stackups give the same models as before. Thermal conductivity per direction is read but not used by openEMS.
+
+**Stackup reader: four edge cases (`util_stackup_reader.py` 1.10.0):** a `<Layer>` whose `Zmin` and `Zmax` are the same number becomes a sheet also when they are written differently (`"0.4"` and `"0.40"`); before, the text was compared. A negative `<Substrate Offset>` shifts the layers down; before, it was ignored without a message. `<Point>`s of a `<Table>` are sorted by temperature, and two points at the same temperature stop with an error. Two `<Layer>`s with the same `Name` stop with an error; before, the first one was used for `Reference` and ports. None of the stackup files in this repository is affected. The same fixes as in gds2palace 0.12.1. New tests: `tests/test_stackup_reader.py`.
+
+**Stackup Editor (`stackupEditor`):** the editor has the new columns and dialogs for these features, the same as in setupEM: Priority, Datatype, limits and description for variables, and thermal conductivity lateral and vertical.
+
+**Unknown attributes in a stackup file:** a misspelled attribute, e.g. `DataType="20"` instead of `Datatype="20"`, now gives a warning that names the attribute and the closest known one. Before, it was ignored without a message. The same as in gds2palace 0.13.0.
+
+**Stackup Editor, saving:** a comment in `<Layers>` stays in front of its layer when the layers are sorted; before, all comments moved to the top of the section. The comment about format 3.2 names the features the file uses. The file ends with a newline. In the preview, two dielectrics that overlap with different Priority show their Priority, and a layer in the overlap is drawn once. The same as in setupEM 0.21.0.
+
+**Stackup Editor, from setupEM's editor:** Ctrl+C in the preview window copies the cross-section to the clipboard as an image. Deselecting a row in the Layers or Dielectric Stack table clears the highlight in the preview. `stackupEditor --version` prints the version.
+
+**SG13G2 stackups:** `SG13G2_FDTD_300um.xml` and `SG13G2_FDTD_300um_passicut.xml` have a minimum of 25 µm for `total_thickness`.
+
+**Fix, `Boundary` of a `<Dielectric>`:** a dielectric with a `Boundary` layer now takes the size of the shapes on that layer, plus `margin`. Before, `Boundary` had no effect in gds2openEMS: every dielectric got the size of the whole model. The model script must give `read_gds()` the boundary layers: `gds_boundary_layers=dielectrics_list.get_boundary_layers()`. A warning is printed when no shapes were read on a boundary layer.
+
+**Fix:** a dielectric layer whose material has an empty `Color` was missing in the model. A `<Dielectric>` or a layer whose material has no `Color` at all stopped the model setup with a Python error.
+
 ## 19-Nov-2026 (0.8.0)
 
 **gdstk instead of gdspy:** the GDSII reader uses [gdstk](https://github.com/heitzmann/gdstk) instead of gdspy, which is no longer maintained and whose polygon fracturing could hang. `pip install gds2openEMS` installs gdstk. The results are the same: `read_gds()` on all GDS files shipped in `workflow/` and `more_examples/`, with and without via merging, gives every layer the same area as before. The mirror/offset options of `read_gds()` now also move paths; before, only polygons moved. The same port as gds2palace 0.11 and gds_prepare_for_EM 1.8.

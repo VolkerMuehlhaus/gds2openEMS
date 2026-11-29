@@ -182,7 +182,7 @@ class _LinearInterpExtrapolate:
 
 # ---------- POP UP WINDOW TO SHOW STACKUP ------------------
 
-def _build_dielectric_tooltip(dielectric, overlap_partner_names=None):
+def _build_dielectric_tooltip(dielectric, overlap_partner_names=None, priority_notes=None):
     tooltip = (
         f"{dielectric.name}\n"
         f"Type: Dielectric\n"
@@ -191,17 +191,23 @@ def _build_dielectric_tooltip(dielectric, overlap_partner_names=None):
         f"Zmax: {dielectric.zmax:.4f} µm\n"
         f"Thickness: {dielectric.thickness:.4f} µm"
     )
+    if getattr(dielectric, "priority", 0):
+        # where dielectrics overlap, the higher Priority wins (stackup reader 1.11.0)
+        tooltip += f"\nPriority: {dielectric.priority}"
     if overlap_partner_names:
         # see dielectric_layers_list.find_z_overlap_pairs() / InteractiveRegionItem's
         # always-on red dashed outline - names exactly what this slab conflicts with,
         # so clicking the highlighted shape immediately explains why it's highlighted
         tooltip += "\n⚠ Overlaps: " + ", ".join(overlap_partner_names)
+    for note in priority_notes or []:
+        # an overlap with another dielectric of different Priority: which one keeps the overlap
+        tooltip += "\n" + note
     return tooltip
 
 
 def _build_layer_tooltip(metal):
     lines = [
-        f"{metal.name} (GDSII layer {metal.layernum})",
+        f"{metal.name} (GDSII layer {stackup_reader.layer_text(metal.layernum)})",
         f"Type: {metal.type.capitalize()}",
         f"Material: {metal.material}",
         f"Zmin: {metal.zmin:.4f} µm",
@@ -209,6 +215,9 @@ def _build_layer_tooltip(metal):
     ]
     if not metal.is_sheet:
         lines.append(f"Thickness: {metal.thickness:.4f} µm")
+        if getattr(metal, "priority", 0):
+            # where volumes overlap, the higher Priority wins (stackup reader 1.11.0)
+            lines.append(f"Priority: {metal.priority}")
     return "\n".join(lines)
 
 
@@ -404,6 +413,49 @@ def compute_stackup_layout(materials_list, dielectrics_list, metals_list, width,
         overlap_partners_by_name.setdefault(a.name, []).append(b.name)
         overlap_partners_by_name.setdefault(b.name, []).append(a.name)
 
+    # dielectrics that overlap with a different Priority (an intended overlap, the higher one keeps it, e.g. a
+    # die inside mold compound): both show their Priority in the label, and the tooltip names the winner
+    priority_notes_by_name = {}
+    find_priority_pairs = getattr(dielectrics_list, "find_priority_overlap_pairs", None)
+    for winner, loser in (find_priority_pairs() if find_priority_pairs is not None else []):
+        priority_notes_by_name.setdefault(winner.name, []).append(
+            f"Overlaps {loser.name}: {winner.name} keeps the overlap (higher Priority)")
+        priority_notes_by_name.setdefault(loser.name, []).append(
+            f"Overlaps {winner.name}: {winner.name} keeps the overlap (higher Priority)")
+
+    # A layer whose zmin is in the z range of two overlapping dielectrics is registered in both
+    # (register_metals_inside()). It is drawn once: in the dielectric its Reference chain starts from, else in
+    # the one with the highest Priority. With equal Priority (an overlap marked as a problem) it stays in both.
+    def _reference_root(metal):
+        seen = set()
+        name = getattr(metal, "reference", None)
+        while name and name not in seen:
+            seen.add(name)
+            layer = metals_list.getbylayername(name)
+            if layer is None:
+                return name   # a Dielectric's name
+            name = getattr(layer, "reference", None)
+        return None
+
+    holders_by_metal = {}
+    for dielectric in dielectrics_source:
+        for metal in dielectric.metals_inside:
+            holders_by_metal.setdefault(id(metal), []).append(dielectric)
+
+    def planar_metals_shown(dielectric):
+        shown = []
+        for metal in dielectric.get_planar_metals_inside():
+            holders = holders_by_metal.get(id(metal), [dielectric])
+            if len(holders) > 1:
+                root = _reference_root(metal)
+                if any(holder.name == root for holder in holders):
+                    if dielectric.name != root:
+                        continue
+                elif getattr(dielectric, "priority", 0) < max(getattr(h, "priority", 0) for h in holders):
+                    continue
+            shown.append(metal)
+        return shown
+
     # utility: flip y to have y=0 at bottom
     def flipy(y):
         return height - y
@@ -510,11 +562,13 @@ def compute_stackup_layout(materials_list, dielectrics_list, metals_list, width,
     # sits in the file - so reordering it there (e.g. Move Up/Down in the Dielectric
     # Stack tab) must not change where it's drawn here, even though it does change
     # dielectrics_list.dielectrics' own array order
-    dielectrics_bottom_up = sorted(dielectrics_source, key=lambda d: d.zmin)
+    # dielectrics that start at the same height (overlapping ones, e.g. a die inside mold compound): the one
+    # that reaches higher is drawn above, as it lies around and above the other
+    dielectrics_bottom_up = sorted(dielectrics_source, key=lambda d: (d.zmin, d.zmax))
     for dielectric in dielectrics_bottom_up:  # bottom up
         setPen(penBlack)
 
-        metals_inside = dielectric.get_planar_metals_inside()
+        metals_inside = planar_metals_shown(dielectric)
         # get number of unique zmin values in that list
         zmin_list = []
         for metal in metals_inside:
@@ -572,6 +626,8 @@ def compute_stackup_layout(materials_list, dielectrics_list, metals_list, width,
 
         if material is not None:
             material_string = dielectric_label_fn(dielectric, material)
+            if dielectric.name in priority_notes_by_name:
+                material_string += f'\nPriority {getattr(dielectric, "priority", 0)}'
         else:
             material_string = 'INVALID MATERIAL REFERENCE: ' + dielectric.material
 
@@ -603,7 +659,8 @@ def compute_stackup_layout(materials_list, dielectrics_list, metals_list, width,
             "key": dielectric.name,
             "rect": QRectF(xmin, flipy(y), w, -h).normalized(),
             "ref": dielectric,
-            "tooltip": _build_dielectric_tooltip(dielectric, overlap_partners_by_name.get(dielectric.name)),
+            "tooltip": _build_dielectric_tooltip(dielectric, overlap_partners_by_name.get(dielectric.name),
+                                                 priority_notes_by_name.get(dielectric.name)),
             "chiplet_id": entry_chiplet_id(dielectric),
             "has_overlap": dielectric.name in overlap_partners_by_name,
         })
@@ -615,7 +672,7 @@ def compute_stackup_layout(materials_list, dielectrics_list, metals_list, width,
             stored_y = np.append(stored_y, y + h)
 
         # get metals inside this dielectric
-        metals_inside = dielectric.get_planar_metals_inside()
+        metals_inside = planar_metals_shown(dielectric)
         # height for one dielectric segment including one metal is part_height
         if len(metals_inside) > 0:
 
@@ -807,7 +864,7 @@ def compute_stackup_layout(materials_list, dielectrics_list, metals_list, width,
                                fill_layer.name)
                     same_range_entries.append((same_x, same_w, interactive_entries[-1]))
 
-                name_string = f"{metal.name} ({metal.layernum})"
+                name_string = f"{metal.name} ({stackup_reader.layer_text(metal.layernum)})"
                 if crowded:
                     # narrow slot: give up detail until the text fits - the material
                     # label first, then the layer number, then shorten the name itself.
@@ -829,7 +886,7 @@ def compute_stackup_layout(materials_list, dielectrics_list, metals_list, width,
                                 member_label = 'PEC (ideal conductor)'
                             else:
                                 member_label = 'INVALID MATERIAL REFERENCE: ' + member.material
-                            member_name = f"{member.name} ({member.layernum})"
+                            member_name = f"{member.name} ({stackup_reader.layer_text(member.layernum)})"
                             if _text_width(member_name) > available:
                                 level = 2
                             elif _text_width(member_name) + _text_width(member_label) > available:
@@ -1364,7 +1421,7 @@ def compute_stackup_layout(materials_list, dielectrics_list, metals_list, width,
                 # label near the via's upper end (baseline one text height below the top
                 # edge); a box too short for that keeps it near the lower end, as before
                 drawTextAt(xvia + 5, flipy(y1 + max(h - VIA_LABEL_TOP_OFFSET, 5)),
-                           f"{metal.name} ({metal.layernum})" + label_suffix)
+                           f"{metal.name} ({stackup_reader.layer_text(metal.layernum)})" + label_suffix)
 
     return draw_calls, interactive_entries
 

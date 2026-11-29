@@ -2,7 +2,7 @@
 
 Volker Mühlhaus, volker@muehlhaus.com
 ---
-Document version: 2026-11-17 (v3)
+Document version: 2026-11-26 (v3)
 
 ## Contents
 [What's New](#whats-new)
@@ -85,9 +85,9 @@ There are two independent ways to get this workflow's code into your model scrip
 
 ### Recommended: install gds2openEMS as a Python module
 
+In the Python environment where openEMS and its Python modules are installed (see [Required software and Python modules](#required-software-and-python-modules)):
+
 ```bash
-python3 -m venv ~/venv/openems
-source ~/venv/openems/bin/activate
 pip install gds2openEMS
 ```
 
@@ -113,9 +113,40 @@ This is still fully supported — useful if you want to vendor a specific versio
 
 ## Required software and Python modules
 
-This workflow is based on the Python bindings for openEMS; please refer to <https://www.openems.de/> and <https://docs.openems.de/python/install.html#python-linux-install> for building/installing openEMS and CSXCAD themselves. Pre-built binaries are available for Windows, which is the easier path if you don't want to build from source; for Linux build issues, see the openEMS forum at <https://github.com/thliebig/openEMS-Project/discussions>.
+This workflow is based on the Python interface of [openEMS](https://www.openems.de/), which runs on Linux, Windows and macOS.
 
-In addition to openEMS/CSXCAD, these Python modules must be installed: `gdstk`, `shapely`, `numpy`, `matplotlib`. `pip install gds2openEMS` declares `gdstk`, `CSXCAD`, `openEMS`, `numpy` and `shapely` as its own dependencies, and pip will attempt to pull them in. Note that openEMS/CSXCAD's native bindings are normally built from source rather than installed as an ordinary wheel — see the openEMS install docs linked above. `matplotlib` is only needed by the example scripts' own plotting code, not by the installed package itself.
+openEMS and its Python modules (`openEMS`, `CSXCAD`) are not on PyPI. Install them first, then gds2openEMS **into the same Python environment**. In an environment without openEMS, `pip install gds2openEMS` stops with an error, because pip finds no `openEMS` and `CSXCAD` packages.
+
+**Linux and macOS:** build openEMS from source with its Python modules. The build script creates a Python environment in the install folder, or uses the one that is active when you call it. From the openEMS documentation, [Install Python Extensions Automatically](https://docs.openems.de/en/latest/install/auto_install.html), which also lists the system packages needed:
+
+```bash
+git clone --recursive https://github.com/thliebig/openEMS-Project.git
+cd openEMS-Project
+./update_openEMS.sh ~/opt/openEMS --python
+source ~/opt/openEMS/venv/bin/activate
+pip install gds2openEMS
+```
+
+**Windows:** download the ready-made openEMS package and unzip it, e.g. to `C:\openEMS` ([Installing Ready-Made Packages](https://docs.openems.de/en/latest/install/package.html)). The package brings the Python modules as wheel files, each for one Python version (named in the file name, e.g. `cp313` for Python 3.13). In the Python environment you want to use ([Install Python Extensions Manually](https://docs.openems.de/en/latest/install/manual_install.html)):
+
+```
+python -m pip install numpy h5py matplotlib
+python -m pip install --no-index --find-links C:\openEMS\python openEMS
+setx CSXCAD_INSTALL_PATH "C:\openEMS"
+pip install gds2openEMS
+```
+
+Open a new command prompt after `setx`. The GPU engine and other features newer than the latest openEMS release need openEMS built from source.
+
+**Check** in that environment, before you look for errors anywhere else:
+
+```
+python -c "import CSXCAD, openEMS, gds2openEMS; print(gds2openEMS.__version__)"
+```
+
+For Linux build issues, see the openEMS forum at <https://github.com/thliebig/openEMS-Project/discussions>.
+
+`pip install gds2openEMS` also installs `gdstk`, `shapely`, `numpy` and `PySide6`. It lists `openEMS` and `CSXCAD` as requirements too, which is why it must run in the environment that has them. `matplotlib` is only needed by the example scripts' own plotting code, not by the installed package itself.
 
 ## Model configuration syntax: settings{} dict vs. loose variables
 
@@ -426,7 +457,7 @@ This model needs `max_cellsize` for the NF2FF box resolution, and that value is 
 
 The call to function `CreateNF2FFBox()` is plain openEMS syntax, so check out the documentation available there:
 
-- <https://docs.openems.de/python/openEMS/nf2ff.html>
+- <https://docs.openems.de/en/latest/python/openEMS/nf2ff.html>
 - <https://github.com/thliebig/openEMS/blob/master/python/openEMS/nf2ff.py>
 
 Parameter `frequency` is optional, to store only the field data for that one frequency, which saves disk space. Without this optional parameter, nf2ff stores all time domain data, and patterns can be calculated in postprocessing for any frequency. The disadvantage is that data files will be much larger then.
