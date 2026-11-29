@@ -2,7 +2,7 @@
 
 This is an (incomplete) list of changes and new features.
 
-## 28-Nov-2026
+## 28-Nov-2026 (0.8.1, released 29-Nov-2026)
 
 **Fix, holes in merged shapes (`util_gds_reader.py` 1.3.1):** where shapes are merged (via arrays with `merge_polygon_size`, derived layers), a hole of the merged shape could come out filled. The geometry library (gdstk 1.0.2) returned it as a separate polygon in some unions of many shapes, which became metal. The same fix as in gds2palace (reader 1.3.5) and gds_prepare_for_EM 1.9.1.
 

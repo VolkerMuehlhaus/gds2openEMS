@@ -16,7 +16,7 @@ keywords:
   - openEMS
   - IHP SG13G2
 version: 0.8.1
-date-released: 2026-11-22
+date-released: 2026-11-29
 doi: 10.5281/zenodo.23918129
 references:
   # Both entries as requested in "Citing openEMS",
