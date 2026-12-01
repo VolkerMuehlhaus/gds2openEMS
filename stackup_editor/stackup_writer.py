@@ -36,7 +36,9 @@ repo's own gds2openEMS.stackup_reader. Per this workspace's convention (see
 CLAUDE.md), the two are duplicated, not shared/symlinked.
 """
 
-__version__ = "1.6.0"
+__version__ = "1.7.0"
+
+import datetime
 
 import ast
 import contextlib
@@ -111,6 +113,10 @@ def new_stackup_tree(length_unit="um", schema_version="2.0"):
 
 GENERATOR_COMMENT_PREFIX = "Created/modified using the XML Stackup Editor in"
 DESCRIPTION_COMMENT_PREFIX = "File description:"
+# the date of the last save: the last line of the description block, so that every stackup reader's
+# read_file_description() (also released ones) returns it with the description, and setupEM shows it there.
+# get_file_description() leaves it out, so the editable description never contains it.
+LAST_CHANGED_COMMENT_PREFIX = "Last changed:"
 _HEADER_SEPARATOR_TEXT = "=" * 60
 
 
@@ -165,18 +171,19 @@ def _legacy_description_block_length(children):
   return 0
 
 
-def stamp_header_comments(root, app_name, description=""):
+def stamp_header_comments(root, app_name, description="", last_changed=None):
   """Insert or update the header comment block at the very top of the stackup root:
-     a fixed "created with" stamp, and - only if description is non-empty - a
-     separator line, one comment per description line (just the user's text, with
-     no prefix added), and a closing separator. Idempotent: replaces a previously-
+     a fixed "created with" stamp, a separator line, one comment per description line
+     (just the user's text, with no prefix added), the date of this change
+     ("Last changed: YYYY-MM-DD"), and a closing separator. Idempotent: replaces a previously-
      stamped header block (old single-comment format included) instead of stacking a
      new one on every save; any other pre-existing comments/elements are left
      untouched.
   Args:
       root (xml.etree.ElementTree.Element): the <Stackup> root element
       app_name (string): name of the host application (e.g. "openEMS Stackup Editor")
-      description (string): optional free-text description of the file
+      description (string): optional free-text description of the file, without its "Last changed" line
+      last_changed (datetime.date or string): the date to stamp, default today
   """
   children = list(root)
   _, block_length = _new_format_description(children)
@@ -189,14 +196,26 @@ def stamp_header_comments(root, app_name, description=""):
     root.remove(root[0])
 
   nodes = [ET.Comment(f" {_sanitize_comment_text(GENERATOR_COMMENT_PREFIX + ' ' + app_name)} ")]
-  description_lines = [_sanitize_comment_text(line) for line in (description or "").strip().splitlines()]
-  if description_lines:
-    nodes.append(ET.Comment(f" {_HEADER_SEPARATOR_TEXT} "))
-    nodes.extend(ET.Comment(f" {line} ") for line in description_lines)
-    nodes.append(ET.Comment(f" {_HEADER_SEPARATOR_TEXT} "))
+  description_lines = [_sanitize_comment_text(line) for line in (description or "").strip().splitlines()
+                       if not line.strip().startswith(LAST_CHANGED_COMMENT_PREFIX)]
+  if last_changed is None:
+    last_changed = datetime.date.today()
+  nodes.append(ET.Comment(f" {_HEADER_SEPARATOR_TEXT} "))
+  nodes.extend(ET.Comment(f" {line} ") for line in description_lines)
+  nodes.append(ET.Comment(f" {LAST_CHANGED_COMMENT_PREFIX} {last_changed} "))
+  nodes.append(ET.Comment(f" {_HEADER_SEPARATOR_TEXT} "))
 
   for i, node in enumerate(nodes):
     root.insert(i, node)
+
+
+def get_last_changed(root):
+  """The date of the "Last changed" line of the description block (a string, YYYY-MM-DD), or "" if there is none."""
+  lines, _ = _new_format_description(list(root))
+  for line in lines or ():
+    if line.startswith(LAST_CHANGED_COMMENT_PREFIX):
+      return line[len(LAST_CHANGED_COMMENT_PREFIX):].strip()
+  return ""
 
 
 def get_file_description(root):
@@ -209,7 +228,7 @@ def get_file_description(root):
   """
   lines, _ = _new_format_description(list(root))
   if lines is not None:
-    return "\n".join(lines)
+    return "\n".join(line for line in lines if not line.startswith(LAST_CHANGED_COMMENT_PREFIX))
   for child in root:
     if child.tag is ET.Comment:
       text = (child.text or "").strip()
