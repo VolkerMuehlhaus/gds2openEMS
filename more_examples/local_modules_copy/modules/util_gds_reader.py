@@ -18,7 +18,7 @@
 
 # Extract objects from layers in GDSII file
 
-__version__ = "1.3.1"
+__version__ = "1.4.0"
 
 import gdstk
 import numpy as np
@@ -103,6 +103,33 @@ def _polygons_by_spec (polygons):
   result = {}
   for p in polygons:
     result.setdefault((p.layer, p.datatype), []).append(p.points)
+  return result
+
+
+# Fill factor of a via polygon merged before, e.g. by gds_prepare_for_EM 1.10.0 and newer: a GDS property with the
+# value "fill_factor=0.1770" (gds_prepare_for_EM writes it on attribute 1; any attribute is read)
+FILL_FACTOR_PREFIX = 'fill_factor='
+
+
+def stored_fill_factor (polygon):
+  """The fill factor stored on a gdstk polygon (fraction of its area that is real via metal), None if it has none."""
+  for prop in polygon.properties:
+    if len(prop) == 3 and prop[0] == 'S_GDS_PROPERTY':
+      value = prop[2].decode(errors='replace') if isinstance(prop[2], bytes) else str(prop[2])
+      value = value.rstrip('\0').strip()
+      if value.startswith(FILL_FACTOR_PREFIX):
+        try:
+          return min(1.0, max(0.0, float(value[len(FILL_FACTOR_PREFIX):])))
+        except ValueError:
+          return None
+  return None
+
+
+def _fill_factors_by_spec (polygons):
+  """{(layer, datatype): [stored fill factor or None]}, in the order of _polygons_by_spec()"""
+  result = {}
+  for p in polygons:
+    result.setdefault((p.layer, p.datatype), []).append(stored_fill_factor(p) if p.properties else None)
   return result
 
 
@@ -289,8 +316,11 @@ class all_polygons_list:
     """
     self.polygons = []
     self.bounding_box = all_bounding_box_list() # manages bounding box per layer and global
-    # {layernum: unmerged via point arrays}, filled for via layers where via array merging ran
+    # {layernum: unmerged via point arrays}, filled for via layers where via array merging ran, or with vias
+    # merged before that carry their fill factor
     self.via_originals = {}
+    # {layernum: [fill factor of each via in via_originals]}: 1.0 for a real via, < 1 for a via merged before
+    self.via_original_weights = {}
 
   def compute_via_fill_factors (self):
     """Set fill_factor on every polygon of a via layer that went through via array merging,
@@ -300,7 +330,11 @@ class all_polygons_list:
     for layernum, original_vias in self.via_originals.items():
       layer_polys = [poly for poly in self.polygons if poly.layernum == layernum]
       pieces = [np.column_stack((poly.pts_x, poly.pts_y)) for poly in layer_polys]
-      fill_factors, found_fraction = via_fill_factors(pieces, original_vias)
+      weights = self.via_original_weights.get(layernum)
+      fill_factors, found_fraction = via_fill_factors(pieces, original_vias, weights)
+      stored = weights is not None and any(w < 1.0 for w in weights)
+      if stored:
+        print(f'Via fill factors on layer {layernum}: from the fill factors stored on vias merged before')
       for poly, fill_factor in zip(layer_polys, fill_factors):
         poly.fill_factor = fill_factor
       # every bit of via area must end up in exactly one merged polygon
@@ -308,13 +342,14 @@ class all_polygons_list:
         print(f'Warning: via fill factors on layer {layernum} account for {100*found_fraction:.1f}% '
               f'of the original via area, expected 100%. Fill factors on this layer may be inaccurate.')
       # nothing merged, every fill factor 1.0: often the vias in the file are already merged
-      if len(layer_polys) == len(original_vias) and all(abs(f - 1.0) < 1e-6 for f in fill_factors):
+      if not stored and len(layer_polys) == len(original_vias) and all(abs(f - 1.0) < 1e-6 for f in fill_factors):
         unmerged_layers.append(layernum)
     if unmerged_layers:
       print(f'Note: via array merging did not merge any vias on layer(s) {", ".join(str(n) for n in unmerged_layers)}, '
             'all fill factors are 1.0 there. If the vias in this GDSII file are already merged (e.g. by '
-            'gds_prepare_for_EM or setupEM Tools > Simplify GDS), fill factor correction is not possible: '
-            'the original vias are not in the file, and the merged vias are treated as solid metal.')
+            'an older gds_prepare_for_EM or setupEM Tools > Simplify GDS), fill factor correction is not possible: '
+            'the original vias are not in the file, and the merged vias are treated as solid metal. '
+            'gds_prepare_for_EM 1.10.0 and newer stores the fill factor on each merged via.')
 
   def print_layers (self, metals_list=None):
     """Print what was read into which layer, for checking a model: per layer the stackup layer name(s), the
@@ -469,6 +504,8 @@ class all_polygons_list:
       self.polygons.append(polygon)
     for layernum, original_vias in another_polygons_list.via_originals.items():
       self.via_originals.setdefault(layernum, []).extend(original_vias)
+      weights = getattr(another_polygons_list, 'via_original_weights', {}).get(layernum, [1.0] * len(original_vias))
+      self.via_original_weights.setdefault(layernum, []).extend(weights)
     # also merge boundary information  
     self.bounding_box.merge(another_polygons_list.bounding_box)          
 
@@ -753,13 +790,15 @@ def split_bridging_via_merges (merged, original_vias, above_islands, below_islan
 
 
 
-def via_fill_factors (pieces, original_vias):
+def via_fill_factors (pieces, original_vias, weights=None):
   """Fill factor of each merged via polygon: the fraction of its area covered by the original,
   unmerged vias (1.0 for a single unmerged via, < 1 where merging filled the gaps between vias).
 
   Args:
       pieces (list of point arrays): merged via polygons, [[x1,y1],[x2,y2],...] each
       original_vias (list of point arrays): unmerged via polygons of the same layer
+      weights (list of float, optional): fill factor of each original via, < 1 for a via that was merged
+          before (its stored fill factor); its area counts with that weight. None: all 1.0
 
   Returns:
       list of float: fill factor per piece
@@ -770,6 +809,7 @@ def via_fill_factors (pieces, original_vias):
   # on the merged outline, vias split across pieces by max_points fracturing, and duplicate or
   # overlapping vias (unary_union counts shared area once, so the result never exceeds 1).
   originals = [make_valid(ShapelyPolygon(p)) for p in original_vias]
+  weights = np.ones(len(originals)) if weights is None else np.asarray(weights, dtype=float)
   tree = STRtree(originals)
   fill_factors = []
   covered_total = 0.0
@@ -778,16 +818,19 @@ def via_fill_factors (pieces, original_vias):
     if piece.area <= 1e-9:
       fill_factors.append(1.0)
       continue
-    nearby = [originals[i] for i in tree.query(piece, predicate='intersects')]
-    if not nearby:
+    nearby = tree.query(piece, predicate='intersects')
+    if len(nearby) == 0:
       # not a merge result (e.g. added by script after reading GDSII): solid via, not empty
       fill_factors.append(1.0)
       continue
-    covered = unary_union(nearby).intersection(piece).area
+    # per weight: overlapping vias of one weight count once
+    covered = sum(weight * unary_union([originals[i] for i in nearby if weights[i] == weight]).intersection(piece).area
+                  for weight in np.unique(weights[nearby]))
     covered_total += covered
     fill_factors.append(min(1.0, covered / piece.area))
 
-  via_area = unary_union(originals).area
+  via_area = sum(weight * unary_union([o for o, w in zip(originals, weights) if w == weight]).area
+                 for weight in np.unique(weights))
   return fill_factors, (covered_total / via_area if via_area > 0 else 1.0)
 
 
@@ -860,8 +903,9 @@ def read_gds(filename, layerlist, purposelist=None, metals_list=None, preprocess
         # optional translation after mirror
         poly.translate(offset_x, offset_y)
 
-    # polygons per layer-purpose pair
+    # polygons per layer-purpose pair, and the fill factors stored on vias merged before
     LPPpolylist = _polygons_by_spec(flat_polygons)
+    LPPfillfactors = _fill_factors_by_spec(flat_polygons)
 
 
     # iterate over XML technology metal layers and (optional) dielectric layer boundary spec
@@ -902,9 +946,14 @@ def read_gds(filename, layerlist, purposelist=None, metals_list=None, preprocess
             # optional via array merging, only for via layers
             metal = metals_list.getbylayernumber(layer_to_extract) if metals_list is not None else None # this is the layer number with offset, to match XML stackup
             if metal != None:
-              if (merge_polygon_size>0) and metal.is_via:
-                # keep the unmerged vias, for the optional fill factor correction in simulation setup
+              stored = LPPfillfactors[(layer, purpose)]
+              if metal.is_via and (merge_polygon_size > 0 or any(f is not None for f in stored)):
+                # keep the unmerged vias and the fill factors stored on vias merged before, for the optional
+                # fill factor correction in simulation setup
                 all_polygons.via_originals.setdefault(layer_to_extract, []).extend(layerpolygons)
+                all_polygons.via_original_weights.setdefault(layer_to_extract, []).extend(
+                  1.0 if f is None else f for f in stored)
+              if (merge_polygon_size>0) and metal.is_via:
                 originals = layerpolygons
                 layerpolygons = merge_via_array (layerpolygons, merge_polygon_size)
 
