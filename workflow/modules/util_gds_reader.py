@@ -106,7 +106,7 @@ def _polygons_by_spec (polygons):
   return result
 
 
-# Fill factor of a via polygon merged before, e.g. by gds_prepare_for_EM newer than 1.9.1: a GDS property with the
+# Fill factor of a via polygon merged before, e.g. by gds_prepare_for_EM 1.10.0 and newer: a GDS property with the
 # value "fill_factor=0.1770" (gds_prepare_for_EM writes it on attribute 1; any attribute is read)
 FILL_FACTOR_PREFIX = 'fill_factor='
 
@@ -349,7 +349,7 @@ class all_polygons_list:
             'all fill factors are 1.0 there. If the vias in this GDSII file are already merged (e.g. by '
             'an older gds_prepare_for_EM or setupEM Tools > Simplify GDS), fill factor correction is not possible: '
             'the original vias are not in the file, and the merged vias are treated as solid metal. '
-            'gds_prepare_for_EM newer than 1.9.1 stores the fill factor on each merged via.')
+            'gds_prepare_for_EM 1.10.0 and newer stores the fill factor on each merged via.')
 
   def print_layers (self, metals_list=None):
     """Print what was read into which layer, for checking a model: per layer the stackup layer name(s), the
