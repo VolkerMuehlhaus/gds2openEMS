@@ -2,6 +2,10 @@
 
 This is an (incomplete) list of changes and new features.
 
+## From 01-Dec-2026 (not released yet)
+
+**Stackup Editor, date of the last change (`stackup_writer.py` 1.7.0):** on every save, the editor adds the date as the last line of the file description ("Last changed: YYYY-MM-DD"). The date is not part of the editable description text. The same as in setupEM.
+
 ## 22-29-Nov-2026 (0.8.1, released 29-Nov-2026)
 
 **Fix, holes in merged shapes (`util_gds_reader.py` 1.3.1):** where shapes are merged (via arrays with `merge_polygon_size`, derived layers), a hole of the merged shape could come out filled. The geometry library (gdstk 1.0.2) returned it as a separate polygon in some unions of many shapes, which became metal. The same fix as in gds2palace (reader 1.3.5) and gds_prepare_for_EM 1.9.1.
