@@ -6,6 +6,8 @@ This is an (incomplete) list of changes and new features.
 
 **Stackup Editor, date of the last change (`stackup_writer.py` 1.7.0):** on every save, the editor adds the date as the last line of the file description ("Last changed: YYYY-MM-DD"). The date is not part of the editable description text. The same as in setupEM.
 
+**Fill factor of vias merged before reading (`util_gds_reader.py` 1.4.0):** gds_prepare_for_EM (newer than 1.9.1) and setupEM's Simplify GDS store the fill factor of each merged via polygon in the GDSII file, as a property with the value `fill_factor=0.1770`. With `settings['fill_factor_correction']`, gds2openEMS uses it: a merged via keeps its fill factor without `merge_polygon_size`, and when vias are merged again at run time, its area counts with its fill factor. Before, such vias were solid metal (fill factor 1.0). Vias merged by an older gds_prepare_for_EM still have no fill factor, with a note as before. The same as in gds2palace (reader 1.4.0).
+
 ## 22-29-Nov-2026 (0.8.1, released 29-Nov-2026)
 
 **Fix, holes in merged shapes (`util_gds_reader.py` 1.3.1):** where shapes are merged (via arrays with `merge_polygon_size`, derived layers), a hole of the merged shape could come out filled. The geometry library (gdstk 1.0.2) returned it as a separate polygon in some unions of many shapes, which became metal. The same fix as in gds2palace (reader 1.3.5) and gds_prepare_for_EM 1.9.1.
