@@ -882,6 +882,12 @@ def read_gds(filename, layerlist, purposelist=None, metals_list=None, preprocess
     
     all_polygons = all_polygons_list()
 
+    # the file, cell and transform the polygons come from: a thermal model finds the thermal map next to the GDS
+    # file, and its coordinates hold only without mirror, offset or layer number offset
+    all_polygons.gds_source = {'filename': filename, 'cellname': cell.name, 'mirror': mirror,
+                               'offset_x': offset_x, 'offset_y': offset_y,
+                               'layernumber_offset': layernumber_offset}
+
     # cache of raw polygon arrays per layer number (offset applied), used to compute derived layers
     layer_polygons_gds = {}
 
