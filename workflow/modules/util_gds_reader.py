@@ -18,7 +18,7 @@
 
 # Extract objects from layers in GDSII file
 
-__version__ = "1.4.0"
+__version__ = "1.4.1"
 
 import gdstk
 import numpy as np
@@ -721,7 +721,9 @@ def split_bridging_via_merges (merged, original_vias, above_islands, below_islan
   Every connected region of the merged vias that overlaps more than one metal island above or
   below is built again: its vias are grouped by the (island above, island below) pair they land
   on, each group is merged on its own (same maxspacing), and the result is clipped to the overlap
-  of that island pair. Vias with no metal on a side that has metal elsewhere are kept unmerged.
+  of that island pair. Vias with metal on one side only (e.g. contacts on a layer that the stackup
+  doesn't have) are grouped by the island on that side, so they merge as they do next to no other
+  array. Vias with no metal on either side are kept unmerged.
   All other regions keep their merged polygons unchanged.
 
   Args:
@@ -734,7 +736,7 @@ def split_bridging_via_merges (merged, original_vias, above_islands, below_islan
   Returns:
       list of point arrays: merged vias
       int: number of merged via regions that were split
-      int: number of vias kept unmerged (no metal above or below)
+      int: number of vias kept unmerged (no metal above and none below)
   """
   if not merged or (not above_islands and not below_islands):
     return merged, 0, 0
@@ -771,11 +773,12 @@ def split_bridging_via_merges (merged, original_vias, above_islands, below_islan
       continue  # merged into a region that is kept as it is
     above = _best_island(via, above_islands, above_tree) if above_tree is not None else -1
     below = _best_island(via, below_islands, below_tree) if below_tree is not None else -1
-    if above is None or below is None:
+    if above is None and below is None:
       result.append(via_pts)  # floating via: keep unmerged
       unmatched += 1
     else:
-      groups.setdefault((above, below), []).append(via_pts)
+      # metal on one side only: grouped by that side's island (-1 on the other, as for a side not known)
+      groups.setdefault((-1 if above is None else above, -1 if below is None else below), []).append(via_pts)
 
   for (above, below), vias in groups.items():
     clip = above_islands[above] if above >= 0 else below_islands[below]
@@ -882,6 +885,12 @@ def read_gds(filename, layerlist, purposelist=None, metals_list=None, preprocess
     
     all_polygons = all_polygons_list()
 
+    # the file, cell and transform the polygons come from: a thermal model finds the thermal map next to the GDS
+    # file, and its coordinates hold only without mirror, offset or layer number offset
+    all_polygons.gds_source = {'filename': filename, 'cellname': cell.name, 'mirror': mirror,
+                               'offset_x': offset_x, 'offset_y': offset_y,
+                               'layernumber_offset': layernumber_offset}
+
     # cache of raw polygon arrays per layer number (offset applied), used to compute derived layers
     layer_polygons_gds = {}
 
@@ -975,7 +984,7 @@ def read_gds(filename, layerlist, purposelist=None, metals_list=None, preprocess
                   print(f'Via array merging on {metal.name}: {num_split} merged via region(s) connected '
                         'different metal shapes above or below, split by metal connectivity')
                 if num_floating > 0:
-                  print(f'Via array merging on {metal.name}: {num_floating} via(s) without metal above or '
+                  print(f'Via array merging on {metal.name}: {num_floating} via(s) without metal above and '
                         'below kept unmerged')
 
             # cache raw polygons for this layer, so derived layers can use it as an operand
