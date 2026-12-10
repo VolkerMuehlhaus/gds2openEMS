@@ -121,11 +121,21 @@ def epsilon_to_color(erel, transparency):
     return QColor(r, g, b, transparency)
 
 
+def format_decimals(value, decimals):
+    """value with at most this many decimals, trailing zeros dropped: 4.1, 3.95, 2 (not 4.10, 2.00)."""
+    return f'{value:.{decimals}f}'.rstrip('0').rstrip('.')
+
+
+def format_um(value, decimals=4):
+    """A height or distance in µm for the stackup preview: at most 4 decimals, trailing zeros dropped."""
+    return format_decimals(value, decimals) + 'µm'
+
+
 def default_stackup_dielectric_label(dielectric, material):
-    material_string = f'εr={material.eps:.1f}'
+    material_string = f'εr={format_decimals(material.eps, 2)}'
     if material.sigma > 1e-3:
         material_string = material_string + f' σ={material.sigma:.1f}'
-    material_string = material_string + f'\n{dielectric.thickness:.2f}µm'
+    material_string = material_string + '\n' + format_um(dielectric.thickness)
     return material_string
 
 
@@ -501,7 +511,7 @@ def compute_stackup_layout(materials_list, dielectrics_list, metals_list, width,
         draw_calls.append(("drawText", (rect, Qt.AlignVCenter | Qt.AlignRight, text)))
 
     def drawText_left(x, y, w, h, text, clip=True):
-        # clip=False: text longer than w runs past the box instead of being cut off
+        # clip=False: text longer than w (e.g. a wider font on Linux) runs past the box instead of being cut off
         rect = QRect(x, y - h, w, h)
         flags = Qt.AlignVCenter | Qt.AlignLeft | (Qt.TextFlag(0) if clip else Qt.TextDontClip)
         draw_calls.append(("drawText", (rect, flags, text)))
@@ -655,9 +665,9 @@ def compute_stackup_layout(materials_list, dielectrics_list, metals_list, width,
 
         # adaptive left margin for this dielectric's metal boxes/side-labels: the
         # dielectric name is drawn at xmin+5, and the per-metal "distance to
-        # boundary" labels below default to starting at xmetal-60 - for a short
+        # boundary" labels below default to starting at xmetal-90 - for a short
         # name (the common case, e.g. "SiO2"/"EPI") that's already well clear of
-        # the default xmin+120 metal-box margin, but a longer name (e.g. an
+        # the default xmin+150 metal-box margin, but a longer name (e.g. an
         # auto-generated chiplet dielectric name) can run into that label and
         # visually merge with it, especially in a short slab with few rows where
         # the name's own vertically-centered position lands on the same row as
@@ -670,7 +680,7 @@ def compute_stackup_layout(materials_list, dielectrics_list, metals_list, width,
         # requires one and otherwise crashes the process outright (not a
         # catchable Python exception).
         name_width = len(dielectric.name) * 7 + 10
-        metal_box_left_margin = max(120, name_width + 75)
+        metal_box_left_margin = max(150, name_width + 105)
         extra_margin = metal_box_left_margin - 120
 
         setPen(penBlack)
@@ -950,17 +960,17 @@ def compute_stackup_layout(materials_list, dielectrics_list, metals_list, width,
                     stored_y = np.append(stored_y, ymetal + height_box)
 
                 # left-side tick lines/thickness text: only for the first slot of a
-                # crowded row - for the others, xmetal - 60 lands inside the slot left of it
+                # crowded row - for the others, xmetal - 90 lands inside the slot left of it
                 draw_side_ticks = not (crowded and slot_index > 0)
                 setPen(penGray)
                 if draw_side_ticks:
-                    drawLine(xmetal - 60, flipy(ymetal), xmetal - 10, flipy(ymetal))
+                    drawLine(xmetal - 90, flipy(ymetal), xmetal - 10, flipy(ymetal))
                 # draw line at top side of metal
                 if draw_side_ticks and not metal.is_sheet:
-                    drawLine(xmetal - 60, flipy(ymetal + height_box), xmetal - 10, flipy(ymetal + height_box))
-                    heightstring = f'{metal.thickness:.3f}µm'
+                    drawLine(xmetal - 90, flipy(ymetal + height_box), xmetal - 10, flipy(ymetal + height_box))
+                    heightstring = format_um(metal.thickness)
                     setPen(penDarkGray)
-                    drawText_left(xmetal - 60, flipy(ymetal), 50, height_box, heightstring)
+                    drawText_left(xmetal - 90, flipy(ymetal), 78, height_box, heightstring, clip=False)
 
                 if not previous_at_same_zmin:
                     # draw height to metal above
@@ -971,13 +981,13 @@ def compute_stackup_layout(materials_list, dielectrics_list, metals_list, width,
                         # same space as the one "above" it) - shown as a negative
                         # gap in red rather than masked into a false positive gap
                         dz = next_metal_above.zmin - metal.zmax
-                        heightstring = f'{dz:.3f}µm'
+                        heightstring = format_um(dz)
                         setPen(penOverlap if dz < 0 else penGray)
                         # sheet metals draw at height_box=3px, too short to fit this
                         # label without vertical clipping - give the text its own
                         # minimum box height, independent of the drawn box height
                         text_height = max(height_box, 14)
-                        drawText_left(xmetal - 60, flipy(ymetal + height_box), 50, text_height, heightstring)
+                        drawText_left(xmetal - 90, flipy(ymetal + height_box), 78, text_height, heightstring, clip=False)
 
                 if next_metal_above is None:
                     # topmost metal at this dielectric's highest zmin level - not just the
@@ -1001,19 +1011,19 @@ def compute_stackup_layout(materials_list, dielectrics_list, metals_list, width,
                     intrusion_label = None
                     if not metal_intrudes:
                         if dz > 10:
-                            heightstring = f'{dz:.1f}µm'
+                            heightstring = format_um(dz, 1)
                         else:
-                            heightstring = f'{dz:.3f}µm'
+                            heightstring = format_um(dz)
                         setPen(penGray)
                         if draw_side_ticks:
-                            drawTextAt(xmetal - 60, flipy(ymetal + height_box + 5), heightstring)
+                            drawTextAt(xmetal - 90, flipy(ymetal + height_box + 5), heightstring)
                     else:
                         # intruding case: same signed distance-to-boundary value, but drawn
                         # in the deferred pass instead of here (see pending_intrusions.append
                         # below) - at this point in the loop the extension rect hasn't been
                         # drawn yet, and the deferred pass paints last, so a label placed
                         # here would just get covered by that rect once it's drawn on top.
-                        intrusion_label = f'{dz:.1f}µm' if abs(dz) > 10 else f'{dz:.3f}µm'
+                        intrusion_label = format_um(dz, 1) if abs(dz) > 10 else format_um(dz)
 
                     if dz < 0:
                         # queue the metal's own box extension - drawn later, once every
@@ -1086,9 +1096,9 @@ def compute_stackup_layout(materials_list, dielectrics_list, metals_list, width,
 
                 if n == 0 and elevation > 0.001:
                     # metal not aligned with bottom of dielectric, add a label for offset value
-                    heightstring = f'{elevation:.3f}µm'
+                    heightstring = format_um(elevation)
                     setPen(penGray)
-                    drawTextAt(xmetal - 60, flipy(ymetal - 10), heightstring)
+                    drawTextAt(xmetal - 90, flipy(ymetal - 10), heightstring)
 
                 if not next_at_same_zmin:
                     # increase screen y for next metal
@@ -1245,9 +1255,9 @@ def compute_stackup_layout(materials_list, dielectrics_list, metals_list, width,
             # deferred pass below, based on this same intruded/truncated test)
             fill_dz = start_dielectric.zmax - fill_layer.zmax
             if fill_dz > 10:
-                fill_heightstring = f'{fill_dz:.1f}µm'
+                fill_heightstring = format_um(fill_dz, 1)
             else:
-                fill_heightstring = f'{fill_dz:.3f}µm'
+                fill_heightstring = format_um(fill_dz)
         else:
             # doesn't cross anything - "clearance to the containing dielectric's own top"
             # would just be however much of that dielectric happens to be left (e.g.
@@ -1255,7 +1265,7 @@ def compute_stackup_layout(materials_list, dielectrics_list, metals_list, width,
             # meaningful crossing signal, so show the fill layer's own real thickness
             # instead, a plain informational number either way (gray, not red - nothing
             # to flag here, see the deferred pass below)
-            fill_heightstring = f'{(fill_layer.zmax - fill_layer.zmin):.3f}µm'
+            fill_heightstring = format_um(fill_layer.zmax - fill_layer.zmin)
         fill_label = f"{fill_layer.name}: {fill_heightstring}"
 
         # placeholder rect at the anchor point - the shared deferred drawing loop below
@@ -1336,7 +1346,7 @@ def compute_stackup_layout(materials_list, dielectrics_list, metals_list, width,
             # metal's own label is always red here, since intruded/truncated is guaranteed
             # non-empty whenever this entry was queued at all
             setPen(penOverlap if (intruded or truncated) else penGray)
-            drawTextAt(xmetal - 60, flipy(own_top_y + 5), deferred_label)
+            drawTextAt(xmetal - 90, flipy(own_top_y + 5), deferred_label)
 
         if truncated:
             # metal.zmax reaches past even the topmost visible dielectric - nothing left to
