@@ -74,6 +74,7 @@ DIELECTRIC_VIA_COLOR = QColor(230, 200, 130, 100)
 # via-style box labels sit near the box's upper end: text baseline this many px below
 # the top edge (about one line of the default font)
 VIA_LABEL_TOP_OFFSET = 14
+LABEL_CHAR_WIDTH = 6.5      # estimated width of one label character in pixels (see compute_stackup_layout)
 
 # a Reference=<metal>-anchored dielectric-fill Layer (see fill_layers_by_ref_metal in
 # compute_stackup_layout()) whose real z-range genuinely overlaps another real conductor/
@@ -360,6 +361,11 @@ def compute_stackup_layout(materials_list, dielectrics_list, metals_list, width,
     """
     draw_calls = []
     interactive_entries = []
+    # (xmetal, ymetal, wmetal, text height, name with layer number, name, material label) of each metal and
+    # sheet row, and (x, y, w, h) of each box that stands in a via lane (vias, drawn dielectrics, fill
+    # layers): the row labels are placed last, clear of the boxes that pass their row
+    row_labels = []
+    lane_boxes = []
     # (metal, xmetal, wmetal, intruded, truncated, metal_entry) queued by the "last metal"
     # block below when a metal's real zmax pokes past its own dielectric's zmax - drawn only
     # after the main per-dielectric loop below, once every dielectric_shape's screen_y/screen_h
@@ -437,6 +443,11 @@ def compute_stackup_layout(materials_list, dielectrics_list, metals_list, width,
             name = getattr(layer, "reference", None)
         return None
 
+    row_dielectrics = set()     # drawn dielectrics shown in a metal's row (see planar_metals_shown)
+    # dielectrics anchored to a metal (Reference = a metal: passivation above or beside it) have their own place
+    fill_layer_ids = {id(layer) for layer in metals_list.metals
+                      if layer.is_dielectric and layer.reference
+                      and metals_list.getbylayername(layer.reference) is not None}
     holders_by_metal = {}
     for dielectric in dielectrics_source:
         for metal in dielectric.metals_inside:
@@ -454,6 +465,15 @@ def compute_stackup_layout(materials_list, dielectrics_list, metals_list, width,
                 elif getattr(dielectric, "priority", 0) < max(getattr(h, "priority", 0) for h in holders):
                     continue
             shown.append(metal)
+            # a drawn dielectric with the z range of this metal (e.g. field oxide at the level of Activ) lies
+            # beside it, not above or below: it gets a place in the metal's row, not a box in a via lane
+            if metal.is_metal:
+                for layer in dielectric.metals_inside:
+                    if (layer.is_dielectric and layer not in shown and id(layer) not in fill_layer_ids
+                            and (visible_layers is None or layer in visible_layers)
+                            and abs(layer.zmin - metal.zmin) < 0.001 and abs(layer.zmax - metal.zmax) < 0.001):
+                        shown.append(layer)
+                        row_dielectrics.add(layer)
         return shown
 
     # utility: flip y to have y=0 at bottom
@@ -480,9 +500,11 @@ def compute_stackup_layout(materials_list, dielectrics_list, metals_list, width,
         rect = QRect(x, y - h, w, h)
         draw_calls.append(("drawText", (rect, Qt.AlignVCenter | Qt.AlignRight, text)))
 
-    def drawText_left(x, y, w, h, text):
+    def drawText_left(x, y, w, h, text, clip=True):
+        # clip=False: text longer than w runs past the box instead of being cut off
         rect = QRect(x, y - h, w, h)
-        draw_calls.append(("drawText", (rect, Qt.AlignVCenter | Qt.AlignLeft, text)))
+        flags = Qt.AlignVCenter | Qt.AlignLeft | (Qt.TextFlag(0) if clip else Qt.TextDontClip)
+        draw_calls.append(("drawText", (rect, flags, text)))
 
     # other chiplets sharing the active one's branch point (interposer dielectric) -
     # non-empty exactly when there's a sibling chiplet not currently shown, which is
@@ -767,7 +789,16 @@ def compute_stackup_layout(materials_list, dielectrics_list, metals_list, width,
                     metal_intrudes = dz < 0
 
                 material = materials_list.get_by_name(metal.material)
-                if material is not None:
+                if metal in row_dielectrics and material is not None:
+                    # a drawn dielectric beside a metal of the same z range: a box like the metal's, in the
+                    # color of a dielectric box in a via lane
+                    height_box = part_height / 2
+                    label_string = via_label_suffix_fn(metal, material).strip()
+                    override_color = None
+                    metal_fill_color = override_color if override_color is not None else DIELECTRIC_VIA_COLOR
+                    setBrush(metal_fill_color)
+                    drawRect(xmetal, flipy(ymetal), wmetal, -int(height_box))
+                elif material is not None:
                     if metal.is_sheet:
                         # sheet metal that is simulated with zero extrusion
                         # (named height_box, not height, to avoid shadowing the
@@ -900,10 +931,9 @@ def compute_stackup_layout(materials_list, dielectrics_list, metals_list, width,
                         max_chars = int((available - 10) / 6)
                         if len(name_string) > max_chars:
                             name_string = name_string[:max(1, max_chars - 1)] + "…"
-                setPen(penBlack)
-                drawText_left(xmetal + 10, flipy(ymetal), wmetal, part_height / 2, name_string)
-                setPen(penGray)
-                drawText_right(xmetal, flipy(ymetal), wmetal - 10, part_height / 2, label_string)
+                # name and material label are drawn at the end, when the via boxes are known:
+                # a via that passes this row would cover them (see place_row_labels)
+                row_labels.append((xmetal, ymetal, wmetal, part_height / 2, name_string, metal.name, label_string))
                 # store the drawing position, because vias will refer to that
                 if not metal.zmin in stored_z:
                     stored_z = np.append(stored_z, metal.zmin)
@@ -1116,6 +1146,7 @@ def compute_stackup_layout(materials_list, dielectrics_list, metals_list, width,
     # own zmin (see _resolve_real_position()'s own docstring for why that guess alone isn't
     # reliable: metals share a dielectric's real span in fixed-height schematic slots, not
     # proportionally to their own real z position within it).
+    via_labels = []     # (xvia, text baseline y, box width, label, name only), drawn with the row labels
     z_to_y = None
     if len(stored_z) > 2:
         idx = np.argsort(stored_z)
@@ -1288,6 +1319,8 @@ def compute_stackup_layout(materials_list, dielectrics_list, metals_list, width,
             drawRect(xmetal, flipy(own_top_y), wmetal, -(final_top - own_top_y))
         overlay_rect = QRectF(xmetal, flipy(own_top_y), wmetal, -(final_top - own_top_y)).normalized()
         metal_entry["rect"] = metal_entry["rect"].united(overlay_rect)
+        if not omit_bottom_border:
+            lane_boxes.append((xmetal, own_top_y, wmetal, final_top - own_top_y))   # a fill layer in a via lane
 
         if deferred_label is not None:
             # drawn last (after the extension rect above), not alongside where it was
@@ -1377,6 +1410,8 @@ def compute_stackup_layout(materials_list, dielectrics_list, metals_list, width,
             if metal.is_via or (metal.is_dielectric and metal not in handled_fill_layers):
                 if visible_layers is not None and metal not in visible_layers:
                     continue
+                if metal in row_dielectrics:
+                    continue    # drawn in a metal's row
 
                 material = materials_list.get_by_name(metal.material)
                 label_suffix = via_label_suffix_fn(metal, material)
@@ -1418,10 +1453,90 @@ def compute_stackup_layout(materials_list, dielectrics_list, metals_list, width,
                     "tooltip": _build_layer_tooltip(metal),
                     "chiplet_id": entry_chiplet_id(metal),
                 })
-                # label near the via's upper end (baseline one text height below the top
-                # edge); a box too short for that keeps it near the lower end, as before
-                drawTextAt(xvia + 5, flipy(y1 + max(h - VIA_LABEL_TOP_OFFSET, 5)),
-                           f"{metal.name} ({stackup_reader.layer_text(metal.layernum)})" + label_suffix)
+                lane_boxes.append((xvia, float(y1), w, float(h)))
+                via_labels.append((xvia, float(y1 + max(h - VIA_LABEL_TOP_OFFSET, 5)), w,
+                                   f"{metal.name} ({stackup_reader.layer_text(metal.layernum)})" + label_suffix, metal.name))
+
+    # Labels, last: a via label may run past its box into free space, but not into a metal row or another
+    # box; a row label keeps clear of the boxes that pass its row. What is cut here is in the hover tooltip.
+    # Text widths are estimates from the character count (no QFontMetrics, see name_width above).
+    def text_width(text):
+        return len(text) * LABEL_CHAR_WIDTH
+
+    def fit_text(text, available):
+        max_chars = int(available / LABEL_CHAR_WIDTH)
+        return text if len(text) <= max_chars else text[:max(1, max_chars - 1)] + "…"
+
+    def overlaps(a0, a1, b0, b1, tol=1.0):
+        return a0 < b1 - tol and b0 < a1 - tol
+
+    for xvia, baseline, wvia, text, short in via_labels:
+        right = xvia + 5 + text_width(text)
+        blocked = False
+        if right > xvia + wvia:
+            # the part of the label right of the box, one text height above the baseline
+            for (rx, ry, rw, rh, _, _, _) in row_labels:
+                if overlaps(xvia + wvia, right, rx, rx + rw) and overlaps(baseline, baseline + 12, ry, ry + rh):
+                    blocked = True
+            for (bx, by, bw, bh) in lane_boxes:
+                if bx > xvia and overlaps(xvia + wvia, right, bx, bx + bw) and overlaps(baseline, baseline + 12, by, by + bh):
+                    blocked = True
+        if blocked:
+            text = short if text_width(short) <= wvia - 8 else fit_text(short, wvia - 8)
+        setPen(penBlack)
+        drawTextAt(xvia + 5, flipy(baseline), text)
+
+    for xmetal, ymetal, wmetal, text_h, name_string, short, label_string in row_labels:
+        # boxes that pass this row's text band, left to right
+        passing = sorted((bx, bx + bw) for (bx, by, bw, bh) in lane_boxes
+                         if overlaps(ymetal, ymetal + text_h, by, by + bh, tol=2.0)
+                         and overlaps(xmetal, xmetal + wmetal, bx, bx + bw))
+
+        def clear(a0, a1):
+            return not any(overlaps(a0 - 2, a1 + 2, b0, b1) for b0, b1 in passing)
+
+        x0 = xmetal + 10
+        limit = xmetal + wmetal - 5
+        name_x, name_text = x0, name_string
+        if passing and not clear(x0, x0 + text_width(name_string)):
+            placed = False
+            texts = [name_string] if short == name_string else [name_string, short]
+            if clear(x0, x0 + text_width(short)):
+                name_text, placed = short, True          # without the layer number it ends before the box
+            if not placed:
+                for _, box_right in passing:             # right of a box, whole
+                    start = box_right + 5
+                    for candidate in texts:
+                        if start + text_width(candidate) <= limit and clear(start, start + text_width(candidate)):
+                            name_x, name_text, placed = start, candidate, True
+                            break
+                    if placed:
+                        break
+            if not placed:
+                before = passing[0][0] - 4 - x0
+                after_start = passing[-1][1] + 5
+                if before >= 4 * LABEL_CHAR_WIDTH:        # shortened, before the first box
+                    name_text = fit_text(short, before)
+                elif limit - after_start >= 3 * LABEL_CHAR_WIDTH:    # shortened, right of the last box
+                    name_x, name_text = after_start, fit_text(short, limit - after_start)
+        setPen(penBlack)
+        drawText_left(name_x, flipy(ymetal), wmetal - (name_x - x0), text_h, name_string if name_x == x0 and name_text == name_string else name_text,
+                      clip=(name_x == x0 and name_text == name_string))
+        if label_string:
+            right = xmetal + wmetal - 10
+            label_w = text_width(label_string)
+            name_end = name_x + text_width(name_text)
+            setPen(penGray)
+            if not passing or clear(right - label_w, right):
+                if not passing or right - label_w > name_end + 6:
+                    drawText_right(xmetal, flipy(ymetal), wmetal - 10, text_h, label_string)
+            else:
+                # left of the box it would lie under, if there is room after the name; else left out
+                for box_left, _ in reversed(passing):
+                    end = box_left - 5
+                    if end < right and end - label_w > name_end + 6 and clear(end - label_w, end):
+                        drawText_right(xmetal, flipy(ymetal), end - xmetal, text_h, label_string)
+                        break
 
     return draw_calls, interactive_entries
 
