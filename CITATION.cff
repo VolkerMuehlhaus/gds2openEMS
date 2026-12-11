@@ -15,8 +15,8 @@ keywords:
   - GDSII
   - openEMS
   - IHP SG13G2
-version: 0.9.0
-date-released: 2026-12-10
+version: 0.10.0
+date-released: 2026-12-11
 doi: 10.5281/zenodo.23918129
 references:
   # Both entries as requested in "Citing openEMS",

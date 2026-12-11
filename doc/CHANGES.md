@@ -2,7 +2,7 @@
 
 This is an (incomplete) list of changes and new features.
 
-## After 10-Dec-2026 (not released yet)
+## 11-Dec-2026 (0.10.0, released 11-Dec-2026)
 
 **Fix, Stackup Editor, preview of metal at the edge of a dielectric:** a metal that ends at the top of its dielectric is drawn up to that edge. In flip-chip stackups it could stick out into the next dielectric, with a red "-0µm" label. Metal on top of the uppermost dielectric or below the lowest one (circuit board, backside metal) now has its own place outside; the one below was missing before.
 
