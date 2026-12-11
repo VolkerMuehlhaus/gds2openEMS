@@ -133,7 +133,9 @@ The model script must read the boundary layers from the layout: give `read_gds()
 `gds_boundary_layers=dielectrics_list.get_boundary_layers()`. The dielectric then takes the
 bounding box of the shapes on that layer, without `margin`. If no shapes were read on the layer,
 the dielectric gets the size of the whole model and a warning is printed (gds2openEMS 0.8.1 and
-newer; before, `Boundary` had no effect).
+newer; before, `Boundary` had no effect). A chip of an assembly (a dielectric and what stands on it by
+`Reference`) that is not in the layout at all is left out of the model instead, if another chip is in
+its place.
 
 #### Reference-relative positioning (Dielectrics)
 

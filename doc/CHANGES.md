@@ -8,6 +8,8 @@ This is an (incomplete) list of changes and new features.
 
 **Drawn outlines of dielectrics are exact:** a dielectric whose outline is drawn in the layout (`Boundary` in the stackup file, for example a die on an interposer) now has exactly the size of that outline. Before, `margin` was added on every side, so each die came out larger than drawn. The simulation volume stays the same, with air between the outline and the edge of the margin. Dielectrics without an outline get the margin as before. The same as in gds2palace.
 
+**Chips that are not in the layout are left out:** the stackup of an assembly of several dies now also works for a layout that shows only some of them. The message `Not in this layout, left out of the model` names the dielectrics that are left out. Before, the missing chip's dielectrics got the size of the whole model and filled the place of the other chips. The same as in gds2palace.
+
 ## 10-Dec-2026 (0.9.0, released 10-Dec-2026)
 
 **Via merging, vias with metal on one side only (`util_gds_reader.py` 1.4.1):** where a merged via array would connect different metal shapes, it is split per metal shape. Vias there that have a metal shape only above or only below stayed single; they are now merged too, per metal shape on that side. The same as in gds2palace.
