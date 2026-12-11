@@ -198,7 +198,7 @@ sim_path = utilities.create_sim_path(script_path, model_basename)
 os.chdir(os.path.dirname(os.path.abspath(__file__)))
 
 settings['unit'] = 1e-6           # GDSII coordinates are in microns
-settings['margin'] = 50           # um, dielectric oversize around the layout
+settings['margin'] = 50           # um, dielectric oversize around the layout (not for dielectrics with a drawn Boundary outline)
 settings['fstart'] = 0            # Hz    # ASK
 settings['fstop'] = 50e9          # Hz    # ASK
 settings['numfreq'] = 401         # output points, free in FDTD

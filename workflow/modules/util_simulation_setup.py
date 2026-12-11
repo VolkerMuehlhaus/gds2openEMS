@@ -634,6 +634,28 @@ def get_margins (margin):
 
     
 
+def dielectric_box_xy (dielectric, allpolygons, margin):
+    """
+    Size of a dielectric in the xy plane. A dielectric with an outline (Boundary in the stackup) that is drawn in the
+    layout has exactly the size of that outline. All others get the size of the layout plus the dielectric oversize.
+
+    :param dielectric: dielectric layer from stackup reader
+    :param allpolygons: from gds reader
+    :param margin: (margin_xmin, margin_xmax, margin_ymin, margin_ymax)
+    :return: x1, y1, x2, y2
+    """
+    if outline_is_drawn(dielectric, allpolygons):
+        xmin, xmax, ymin, ymax = allpolygons.bounding_box.get_layer_bounding_box(int(dielectric.gdsboundary))
+        return xmin, ymin, xmax, ymax
+    xmin, xmax, ymin, ymax = allpolygons.get_bounding_box()
+    return xmin - margin[0], ymin - margin[2], xmax + margin[1], ymax + margin[3]
+
+
+def outline_is_drawn (dielectric, allpolygons):
+    """True if the dielectric has an outline (Boundary in the stackup) and the layout has shapes on that layer."""
+    return dielectric.gdsboundary is not None and int(dielectric.gdsboundary) in allpolygons.bounding_box.bounding_boxes
+
+
 def addDielectrics_to_CSX (CSX, CSX_materials_list,  materials_list, dielectrics_list, allpolygons, margin, addPEC, metals_list=None):
 # Add dielectric layers (these extend through simulation area and have no polygons in GDSII)
 # metals_list: for the CSXCAD priorities (csx_priorities()), only needed with Priority in the stackup
@@ -663,13 +685,13 @@ def addDielectrics_to_CSX (CSX, CSX_materials_list,  materials_list, dielectrics
             CSX_material.SetColor('#' + material.color, 20)  # transparency value 20, very transparent
 
         # now that we have a CSX material, add the dielectric body (substrate, oxide etc)
-        if dielectric.gdsboundary is not None and int(dielectric.gdsboundary) not in allpolygons.bounding_box.bounding_boxes:
+        if dielectric.gdsboundary is not None and not outline_is_drawn(dielectric, allpolygons):
             print(f'WARNING: Dielectric "{dielectric.name}": no shapes were read on its Boundary layer '
                   f'{layer_text(int(dielectric.gdsboundary))}, so it gets the size of the whole model. Draw its outline on '
                   f'that layer and give read_gds() gds_boundary_layers=dielectrics_list.get_boundary_layers().')
-        bbox_xmin, bbox_xmax, bbox_ymin, bbox_ymax = allpolygons.bounding_box.get_layer_bounding_box(dielectric.gdsboundary)
-        start = [bbox_xmin - margin_xmin, bbox_ymin - margin_ymin, dielectric.zmin]
-        stop = [bbox_xmax + margin_xmax, bbox_ymax + margin_ymax, dielectric.zmax]
+        x1, y1, x2, y2 = dielectric_box_xy(dielectric, allpolygons, (margin_xmin, margin_xmax, margin_ymin, margin_ymax))
+        start = [x1, y1, dielectric.zmin]
+        stop = [x2, y2, dielectric.zmax]
         CSX_material.AddBox(priority=priority_by_name[dielectric.name], start=start, stop=stop)
         boxes.append((dielectric.name, getattr(dielectric, 'priority', 0), tuple(start + stop)))
 
@@ -678,6 +700,7 @@ def addDielectrics_to_CSX (CSX, CSX_materials_list,  materials_list, dielectrics
     # Optional: add a layer of PEC with zero thickness below stackup
     # This is useful if we have air layer around for absorbing boundaries (antenna simulation)
     if addPEC:
+        bbox_xmin, bbox_xmax, bbox_ymin, bbox_ymax = allpolygons.get_bounding_box()
         PEC = CSX.AddMetal( 'PEC_bottom' )
         PEC.SetColor("#ffffff", 50) 
         PEC.AddBox(priority=CSX_PRIORITY_PEC_BOTTOM, start=[bbox_xmin - margin_xmin, bbox_ymin - margin_ymin, 0], stop=[bbox_xmax + margin_xmax, bbox_ymax + margin_ymax, 0])
