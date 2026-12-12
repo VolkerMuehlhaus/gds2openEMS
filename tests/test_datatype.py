@@ -188,9 +188,9 @@ def dielectric_boxes(tmp_path, capsys, with_boundary_layers):
 
 
 def test_dielectric_box_takes_the_boundary_layer(tmp_path, capsys):
-    # the outline on 301/5 is (-20, -20)..(30, 30), the whole layout (-50, -50)..(50, 50); margin 5
+    # the outline on 301/5 is (-20, -20)..(30, 30), the whole layout (-50, -50)..(50, 50); margin 5 is not added to it
     boxes, printed = dielectric_boxes(tmp_path, capsys, with_boundary_layers=True)
-    assert boxes["Box"] == ((-25, -25, 0), (35, 35, 10))
+    assert boxes["Box"] == ((-20, -20, 0), (30, 30, 10))
     assert "WARNING" not in printed
 
 

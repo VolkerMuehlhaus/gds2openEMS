@@ -2,7 +2,7 @@
 
 Volker Mühlhaus, volker@muehlhaus.com
 ---
-Document version: 2026-11-26 (v3)
+Document version: 2026-12-11 (v3)
 
 ## Contents
 [What's New](#whats-new)
@@ -368,7 +368,7 @@ Settings keys are case-insensitive: `settings['numthreads']` works like `setting
 | Key | Meaning |
 |---|---|
 | `settings['unit']` | Unit of geometry values, typically `1e-6` (microns) |
-| `settings['margin']` | Oversize of dielectrics from the GDSII bounding box, in the geometry unit |
+| `settings['margin']` | Oversize of dielectrics from the GDSII bounding box, in the geometry unit. Not added to a dielectric whose outline is drawn in the layout (`Boundary` in the stackup file) |
 | `settings['fstart']` / `settings['fstop']` | Start/stop frequency in Hz for the S-parameter output (FFT post-processing — see [About this workflow](#about-this-workflow)|
 | `settings['numfreq']` | Number of frequency points in the output sweep |
 | `settings['refined_cellsize']` | Target mesh size at conductor edges |

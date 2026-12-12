@@ -19,6 +19,7 @@
 
 import os
 import sys
+import copy
 import json
 import time
 import socket
@@ -634,6 +635,87 @@ def get_margins (margin):
 
     
 
+def dielectric_box_xy (dielectric, allpolygons, margin):
+    """
+    Size of a dielectric in the xy plane. A dielectric with an outline (Boundary in the stackup) that is drawn in the
+    layout has exactly the size of that outline. All others get the size of the layout plus the dielectric oversize.
+
+    :param dielectric: dielectric layer from stackup reader
+    :param allpolygons: from gds reader
+    :param margin: (margin_xmin, margin_xmax, margin_ymin, margin_ymax)
+    :return: x1, y1, x2, y2
+    """
+    if outline_is_drawn(dielectric, allpolygons):
+        xmin, xmax, ymin, ymax = allpolygons.bounding_box.get_layer_bounding_box(int(dielectric.gdsboundary))
+        return xmin, ymin, xmax, ymax
+    xmin, xmax, ymin, ymax = allpolygons.get_bounding_box()
+    return xmin - margin[0], ymin - margin[2], xmax + margin[1], ymax + margin[3]
+
+
+def outline_is_drawn (dielectric, allpolygons):
+    """True if the dielectric has an outline (Boundary in the stackup) and the layout has shapes on that layer."""
+    return dielectric.gdsboundary is not None and int(dielectric.gdsboundary) in allpolygons.bounding_box.bounding_boxes
+
+
+def dielectrics_in_layout (dielectrics_list, metals_list, allpolygons):
+    """
+    The dielectrics of the model, without those of chips that are not in the layout. A stackup with several chips can be
+    used for a layout that shows only some of them. Without this, the dielectrics of the missing chip would get the size
+    of the whole model, as their outlines (Boundary in the stackup) are missing, and fill the place of the others.
+
+    A chip is what stands on one dielectric (Reference in the stackup). It is left out if none of its outlines and none
+    of its layers are drawn, and if it is in the place of another dielectric: at the same height, with the same Priority.
+
+    :param dielectrics_list: from stackup reader, not changed
+    :param metals_list: from stackup reader
+    :param allpolygons: from gds reader
+    :return: (dielectrics_list for the model, list of lines to print)
+    """
+    dielectrics = dielectrics_list.dielectrics
+    by_name = {element.name: element for element in metals_list.metals}
+    by_name.update({dielectric.name: dielectric for dielectric in dielectrics})
+    missing = {d.name for d in dielectrics if d.gdsboundary is not None and not outline_is_drawn(d, allpolygons)}
+
+    def below (element):
+        # names of the dielectric or layer itself and of everything it stands on
+        names = []
+        while element is not None and element.name not in names:
+            names.append(element.name)
+            element = by_name.get(element.reference)
+        return names
+
+    def same_place (a, b):
+        return min(a.zmax, b.zmax) - max(a.zmin, b.zmin) > 1e-6 and getattr(a, 'priority', 0) == getattr(b, 'priority', 0)
+
+    left_out, lines = set(), []
+    for root in dielectrics:
+        target = by_name.get(root.reference)
+        if root.name not in missing or root.name in left_out or target is None or target.name in missing:
+            continue
+        chip = [d for d in dielectrics if root.name in below(d)]
+        chip_names = {d.name for d in chip}
+        layers = [m for m in metals_list.metals if root.name in below(m)]
+        layers += [m for d in chip for m in getattr(d, 'metals_inside', [])]
+        if (chip_names <= missing
+                and not any(int(m.layernum) in allpolygons.bounding_box.bounding_boxes for m in layers)
+                and any(same_place(d, other) for d in chip for other in dielectrics if other.name not in chip_names)):
+            left_out |= chip_names
+            names = ', '.join(d.name for d in chip)
+            numbers = ', '.join(dict.fromkeys(layer_text(int(d.gdsboundary)) for d in chip))
+            lines.append(f'Not in this layout, left out of the model: {names} (nothing is drawn on outline layer {numbers})')
+
+    if not left_out:
+        return dielectrics_list, lines
+
+    result = copy.copy(dielectrics_list)
+    result.dielectrics = [copy.copy(d) for d in dielectrics if d.name not in left_out]
+    for d in result.dielectrics:
+        d.is_top, d.is_bottom = False, False
+    max(result.dielectrics, key=lambda d: d.zmax).is_top = True
+    min(result.dielectrics, key=lambda d: d.zmin).is_bottom = True
+    return result, lines
+
+
 def addDielectrics_to_CSX (CSX, CSX_materials_list,  materials_list, dielectrics_list, allpolygons, margin, addPEC, metals_list=None):
 # Add dielectric layers (these extend through simulation area and have no polygons in GDSII)
 # metals_list: for the CSXCAD priorities (csx_priorities()), only needed with Priority in the stackup
@@ -663,13 +745,13 @@ def addDielectrics_to_CSX (CSX, CSX_materials_list,  materials_list, dielectrics
             CSX_material.SetColor('#' + material.color, 20)  # transparency value 20, very transparent
 
         # now that we have a CSX material, add the dielectric body (substrate, oxide etc)
-        if dielectric.gdsboundary is not None and int(dielectric.gdsboundary) not in allpolygons.bounding_box.bounding_boxes:
+        if dielectric.gdsboundary is not None and not outline_is_drawn(dielectric, allpolygons):
             print(f'WARNING: Dielectric "{dielectric.name}": no shapes were read on its Boundary layer '
                   f'{layer_text(int(dielectric.gdsboundary))}, so it gets the size of the whole model. Draw its outline on '
                   f'that layer and give read_gds() gds_boundary_layers=dielectrics_list.get_boundary_layers().')
-        bbox_xmin, bbox_xmax, bbox_ymin, bbox_ymax = allpolygons.bounding_box.get_layer_bounding_box(dielectric.gdsboundary)
-        start = [bbox_xmin - margin_xmin, bbox_ymin - margin_ymin, dielectric.zmin]
-        stop = [bbox_xmax + margin_xmax, bbox_ymax + margin_ymax, dielectric.zmax]
+        x1, y1, x2, y2 = dielectric_box_xy(dielectric, allpolygons, (margin_xmin, margin_xmax, margin_ymin, margin_ymax))
+        start = [x1, y1, dielectric.zmin]
+        stop = [x2, y2, dielectric.zmax]
         CSX_material.AddBox(priority=priority_by_name[dielectric.name], start=start, stop=stop)
         boxes.append((dielectric.name, getattr(dielectric, 'priority', 0), tuple(start + stop)))
 
@@ -678,6 +760,7 @@ def addDielectrics_to_CSX (CSX, CSX_materials_list,  materials_list, dielectrics
     # Optional: add a layer of PEC with zero thickness below stackup
     # This is useful if we have air layer around for absorbing boundaries (antenna simulation)
     if addPEC:
+        bbox_xmin, bbox_xmax, bbox_ymin, bbox_ymax = allpolygons.get_bounding_box()
         PEC = CSX.AddMetal( 'PEC_bottom' )
         PEC.SetColor("#ffffff", 50) 
         PEC.AddBox(priority=CSX_PRIORITY_PEC_BOTTOM, start=[bbox_xmin - margin_xmin, bbox_ymin - margin_ymin, 0], stop=[bbox_xmax + margin_xmax, bbox_ymax + margin_ymax, 0])
@@ -1155,6 +1238,12 @@ def setupSimulation (excite_portnumbers=None,
     if settings is not None:
         fill_factor_correction = fill_factor_correction or settings.get('fill_factor_correction', False)
     fill_factor_correction = _apply_fill_factor_correction(allpolygons, materials_list, metals_list, fill_factor_correction)
+
+    # leave out the chips of the stackup that are not in this layout
+    if metals_list is not None:
+        dielectrics_list, lines = dielectrics_in_layout(dielectrics_list, metals_list, allpolygons)
+        for line in lines:
+            _print_once(line)
 
     # add geometries and return list of used materials
     CSX, CSX_materials_list = addGeometry_to_CSX (CSX, excite_portnumbers,simulation_ports,FDTD, materials_list, dielectrics_list, metals_list, allpolygons, fill_factor_correction)

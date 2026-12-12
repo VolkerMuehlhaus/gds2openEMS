@@ -2,9 +2,13 @@
 
 This is an (incomplete) list of changes and new features.
 
-## After 10-Dec-2026 (not released yet)
+## 11-Dec-2026 (0.10.0, released 11-Dec-2026)
 
 **Fix, Stackup Editor, preview of metal at the edge of a dielectric:** a metal that ends at the top of its dielectric is drawn up to that edge. In flip-chip stackups it could stick out into the next dielectric, with a red "-0µm" label. Metal on top of the uppermost dielectric or below the lowest one (circuit board, backside metal) now has its own place outside; the one below was missing before.
+
+**Drawn outlines of dielectrics are exact:** a dielectric whose outline is drawn in the layout (`Boundary` in the stackup file, for example a die on an interposer) now has exactly the size of that outline. Before, `margin` was added on every side, so each die came out larger than drawn. The simulation volume stays the same, with air between the outline and the edge of the margin. Dielectrics without an outline get the margin as before. The same as in gds2palace.
+
+**Chips that are not in the layout are left out:** the stackup of an assembly of several dies now also works for a layout that shows only some of them. The message `Not in this layout, left out of the model` names the dielectrics that are left out. Before, the missing chip's dielectrics got the size of the whole model and filled the place of the other chips. The same as in gds2palace.
 
 ## 10-Dec-2026 (0.9.0, released 10-Dec-2026)
 
