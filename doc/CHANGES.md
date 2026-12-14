@@ -2,6 +2,22 @@
 
 This is an (incomplete) list of changes and new features.
 
+## Highlights
+
+The main new features of the last months, with the version that brought them:
+
+- **Assemblies of dies**: drawn outlines of dielectrics exact, dies that are not in the layout left out (0.10.0)
+- **Fill factor of merged vias**, stored by gds_prepare_for_EM and setupEM (0.8.2)
+- **Stackup format 3.2**: Priority, datatype per layer, limits for stackup variables, also in the Stackup Editor (0.8.1)
+- **gdstk instead of gdspy** (0.8.0)
+- **Model file for the openEMS command line**: `openEMS <model>.xml` runs without Python (0.7.1)
+- **GPU engine and new CPU engine** of openEMS (0.7.1)
+- **Ports with different reference impedances**: S-parameters as ratios of power waves (0.7.0)
+- **Ports with several polygons** (0.6.7)
+- **`convert2settings`**: older model scripts converted to the `settings[]` syntax (26 October)
+- **Stackup XML editor**: `stackupEditor` (October)
+- **Resonance estimation**: stop when the result has converged (0.6.2)
+
 ## 11-Dec-2026 (0.10.0, released 11-Dec-2026)
 
 **Fix, Stackup Editor, preview of metal at the edge of a dielectric:** a metal that ends at the top of its dielectric is drawn up to that edge. In flip-chip stackups it could stick out into the next dielectric, with a red "-0µm" label. Metal on top of the uppermost dielectric or below the lowest one (circuit board, backside metal) now has its own place outside; the one below was missing before.
