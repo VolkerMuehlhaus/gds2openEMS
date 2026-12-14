@@ -2,7 +2,7 @@
 
 Volker Mühlhaus, volker@muehlhaus.com
 ---
-Document version: 2026-12-11 (v3)
+Document version: 2026-12-14 (v3)
 
 ## Contents
 [What's New](#whats-new)
@@ -42,25 +42,20 @@ Document version: 2026-12-11 (v3)
 
 ## What's New
 
-This chapter gives a brief overview of major changes since the previous edition (v2, March 2025) of this guide. For the complete, dated change log, see [`CHANGES.md`](https://github.com/VolkerMuehlhaus/gds2openEMS/blob/main/doc/CHANGES.md) in the repository.
+This chapter gives a brief overview of the major changes since the previous edition (v2, March 2025) of this guide, newest first. For the complete, dated change log, see [`CHANGES.md`](https://github.com/VolkerMuehlhaus/gds2openEMS/blob/main/doc/CHANGES.md) in the repository.
 
-- One major change is that documentation and examples now **install gds2openEMS as a module from PyPi** (pip install gds2openEMS), instead of the local copy of the modules folder used before. The old method with local copy still works, but the new method using Python module installation is more convenient.
-
-- The second major change is that examples and documentation now use the **settings[] dictionary syntax for simulation model settings**, similar to the gds2palace workflow. The previous model syntax with loose variables is still supported, so you can choose whatever suits your needs. Long term, the settings[] dictionary syntax is preferred because it allows to switch between openEMS and Palace workflows more easily.
-
-- A graphical **XML stackup editor** was added in the `stackup_editor` directory. When the gds2openEMS Python module is installed, you can call this from the commandline using `stackupEditor`, with an XML file as optional parameter. Because of this GUI-based stackup editor, the PySide6 module is now a required dependency, and installed automatically when you install the gds2openEMS module.
-
-- **Derived layers and `<Variable>` overrides** in the XML stackup format, see [Overriding XML stackup `<Variable>` from the model code](#overriding-xml-stackup-variable-from-the-model-code) and [`XML_stackup_format.md`](../XML_stackup_format.md).
-
-- The `postprocess_only` setting is no longer required.  `runSimulation()` already skips the FDTD solve automatically via a content hash of the model. If nothing changed since the last run, it reuses the existing result instead of re-simulating. 
-
-- **`shapely` is now a hard dependency.** It is used for splitting keyhole and hole polygons before CSXCAD extrusion. Layouts with cutouts no longer need a `preprocess_gds` flag at all. 
-
-- Port de-embedding script `scripts/deembed_openEMS.py` is a "quick & dirty" solution to estimate and remove lumped port's parasitic inductance, see [Port parasitics and de-embedding](#port-parasitics-and-de-embedding).
-
-- `numThreads` setting to **force the solver thread count** to a fixed value, instead of relying on automatic detection.
-
-- **Resonance estimation** (`settings['resonance_estimation']`): openEMS stops when the extrapolated S-parameters have converged, instead of at a fixed `energy_limit`, see [Resonance estimation](#resonance-estimation-stop-when-the-result-has-converged).
+- **Assemblies of dies and stackup format 3.2** (0.8.1 to 0.10.0): a dielectric with a drawn outline has exactly that size, dies that are not in the layout are left out, and stackups can use Priority for overlapping volumes, a datatype per layer and limits for variables. See [`XML_stackup_format.md`](../XML_stackup_format.md).
+- **Fill factor of merged vias** (0.8.2): `settings['fill_factor_correction']` also uses the fill factor that gds_prepare_for_EM and setupEM store in the layout. See [Input files](#input-files).
+- **Model file for the openEMS command line** (0.7.1): the model file of each excitation runs without Python. See [Running a model from the command line](#running-a-model-from-the-command-line).
+- **GPU engine and new CPU engine** of openEMS (0.7.1). See [The new CPU engine](#the-new-cpu-engine) and [Running on the GPU](#running-on-the-gpu).
+- **Ports**: correct S-parameters for ports with different reference impedances (0.7.0), and several polygons on one port layer as one port (0.6.7). See [Port definitions](#port-definitions).
+- **`convert2settings`** converts model scripts from the loose-variable syntax to the `settings{}` syntax. See [Converting older models to the settings syntax](#converting-older-models-to-the-settings-syntax).
+- **Resonance estimation** (`settings['resonance_estimation']`, 0.6.2): openEMS stops when the extrapolated S-parameters have converged, instead of at a fixed `energy_limit`. See [Resonance estimation](#resonance-estimation-stop-when-the-result-has-converged).
+- **Re-running a model**: `runSimulation()` skips the FDTD solve when nothing changed since the last run, so the `postprocess_only` setting is no longer needed. See [Re-running a model: the hash-based skip](#re-running-a-model-the-hash-based-skip).
+- **Derived layers and `<Variable>` overrides** in the XML stackup format. See [Overriding XML stackup `<Variable>` from the model code](#overriding-xml-stackup-variable-from-the-model-code) and [`XML_stackup_format.md`](../XML_stackup_format.md).
+- A graphical **XML stackup editor**, `stackupEditor` on the command line, with an XML file as optional parameter.
+- **Port de-embedding script** `scripts/deembed_openEMS.py`, a quick estimate that removes the lumped ports' parasitic inductance. See [Port parasitics and de-embedding](#port-parasitics-and-de-embedding).
+- **Installed from PyPI** (`pip install gds2openEMS`) instead of a local copy of the modules folder, and models in the **`settings{}` dictionary syntax**, as in the gds2palace workflow. The older ways still work. See [Getting the code](#getting-the-code-pip-package-vs-local-copy) and [Model configuration syntax](#model-configuration-syntax-settings-dict-vs-loose-variables).
 
 ## About this workflow
 

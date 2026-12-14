@@ -7,16 +7,23 @@ created for the IHP SG13G2 RFIC technology.
 
 # What's New
 
-One major change is that documentation and examples now install gds2openEMS as a module from PyPi (pip install gds2openEMS), instead of the local copy of the modules folder used before. The old method with local copy still works, but the new method using Python module installation is more convenient.
+- **Assemblies of dies** (0.10.0): a dielectric with a drawn outline has exactly that size, and dies that are not in the layout are left out of the model, see [`XML_stackup_format.md`](./doc/XML_stackup_format.md)
+- **Fill factor of merged vias** (0.8.2): vias merged by gds_prepare_for_EM or setupEM keep their real conductance with `settings['fill_factor_correction']`
+- **Stackup format 3.2** (0.8.1): Priority for overlapping volumes, datatype per layer, limits for stackup variables, also in the Stackup Editor
+- **gdstk instead of gdspy** (0.8.0) for reading GDSII files
+- **Model file for the openEMS command line** (0.7.1): `openEMS <model>.xml` runs a model without Python, e.g. on another computer
+- **GPU engine and new CPU engine** of openEMS (0.7.1), chosen with `settings['engine']`, see [Running on the GPU](./doc/userguide_md_format/Using_OpenEMS_Python_with_IHP_SG13G2_v3.md#running-on-the-gpu)
+- **Ports with different reference impedances** give correct S-parameters (0.7.0)
+- **Ports with several polygons**: separate polygons on one port layer form one port (0.6.7)
+- **`convert2settings`** converts older model scripts to the `settings[]` syntax (October 2026)
+- **Resonance estimation** (0.6.2): openEMS stops when the extrapolated S-parameters have converged
+- **Stackup XML editor**: `stackupEditor` on the command line (October 2026)
+- **Installed from PyPI** (`pip install gds2openEMS`), and models in the **`settings[]` syntax**, as in the gds2palace workflow; the older ways still work
 
-The second major change is that examples and documentation now use the settings[] dictionary syntax for simulation model settings, similar to the gds2palace workflow. The previous model syntax with loose variables ist still supported, so you can choose whatever suits your needs. Long term, the settings[] dictionary syntax is preferred because it allows to switch between openEMS and Palace workflows more easily.
-
-A graphical XML stackup editor was added in the `stackup_editor`directory. When the gds2openEMS Python module is installed, you can call this from the commandline using 'stackupEditor`, with an XML file as optional parameter. Because of this GUI-based stackup editor, the PySide6 module is now a required dependency, and installed automatically when you install the gds2openEMS mdoule.
-
-See [CHANGES.md](./doc/CHANGES.md) for recent additions and fixes.
+See [CHANGES.md](./doc/CHANGES.md) for all changes and fixes.
 
 # Documentation
-An extensive User's Guide of this GDSII to openEMS workflow is available both as Markdown (renders directly on GitHub) and as PDF, generated from the same Markdown source via `scripts/build_userguide_pdf.py`:  
+An extensive User's Guide of this GDSII to openEMS workflow is available both as Markdown (renders directly on GitHub) and as PDF, generated from the same Markdown source with [`doc/pdf_build`](./doc/pdf_build/README.md):  
 [Using openEMS with IHP SG13: Python Workflow User's Guide, Markdown](./doc/userguide_md_format/Using_OpenEMS_Python_with_IHP_SG13G2_v3.md)  
 [Using openEMS with IHP SG13: Python Workflow User's Guide, PDF v3](./doc/Using_OpenEMS_Python_with_IHP_SG13G2_v3.pdf)
 
