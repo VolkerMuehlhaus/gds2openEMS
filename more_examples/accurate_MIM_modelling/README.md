@@ -97,9 +97,11 @@ openEMS sends a pulse into the model and stops when its energy has died away. Th
 | −60 dB | correct | useless below 20 GHz | 5.5 min |
 | −80 dB | correct | ripple below 10 GHz | 9 min |
 | −100 dB | correct | within 5 % above 4 GHz | 19 min |
-| **resonance estimation** | correct | within 3 % to 13 % from 4 to 10 GHz, within about 5 % above | **2.5 min** |
+| **resonance estimation, target −100 dB** | correct | within 3 % to 13 % from 4 to 10 GHz, within about 5 % above | **2.5 min** |
 
 The best solution is `settings['resonance_estimation'] = True`. gds2openEMS then calculates how the signal would continue, and stops openEMS when the result has converged. This is faster than the −60 dB run, and the ripple is gone. How it works is described in [`resonance_estimation`](../resonance_estimation).
+
+**The energy limit in these models** is `settings['energy_limit'] = -100`. With resonance estimation, this is the target, and openEMS doesn't have to simulate all the way down to it. That is the idea of the method: the rest of the signal is calculated, so openEMS can stop much earlier. For the large capacitor with 0.25 µm cells, it stopped at about −37 dB. Keep the target low, because openEMS always stops there, even if the estimation is not ready yet. Some of our models were ready only below −50 dB, so a target of −40 dB would have stopped them too early.
 
 Between 4 and 10 GHz, the result varies a little from model to model, because openEMS stops at a slightly different time. Below about 4 GHz, the resistance is not reliable, with any end criterion. If you need the loss there, use the PDK model.
 
@@ -136,7 +138,7 @@ In the real capacitor, all current flows through the thin plate to this single v
 
 ## The key numbers
 
-All models use resonance estimation, unless noted. The time is for the capacitor and its four calibration lines, on a laptop with an RTX 3060 GPU. Without a GPU, it takes longer.
+All models use resonance estimation with `energy_limit = -100`, unless noted. The time is for the capacitor and its four calibration lines, on a laptop with an RTX 3060 GPU. Without a GPU, it takes longer.
 
 **Large capacitor, 30 × 15 µm:**
 
@@ -184,7 +186,7 @@ C is the capacitance without the effect of the series inductance.
 XML_filename = utilities.get_stackup_path('SG13G2_FDTD_300um.xml')
 settings['refined_cellsize'] = 0.25              # um
 settings['resonance_estimation'] = True          # stop when the result has converged
-settings['energy_limit'] = -100                  # only the safety limit, if the estimation doesn't converge
+settings['energy_limit'] = -100                  # target in dB, resonance estimation stops earlier
 ```
 
 The numbers are for these two capacitors. Other sizes have the same effects, but not the same numbers.
