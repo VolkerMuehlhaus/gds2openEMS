@@ -158,7 +158,7 @@ count, similar structure), not from scratch:
 | Any number of ports, full S-matrix | [`workflow/run_generic_nport.py`](workflow/run_generic_nport.py) |
 | Inductor, 1-port differential / 2-port | [`workflow/run_inductor_diffport.py`](workflow/run_inductor_diffport.py), [`workflow/run_inductor_2port.py`](workflow/run_inductor_2port.py) |
 | Composite GSG ports | [`workflow/run_line_GSG_complex.py`](workflow/run_line_GSG_complex.py) |
-| MIM capacitor with via array merging | [`workflow/run_rfcmim_2port_full.py`](workflow/run_rfcmim_2port_full.py) |
+| MIM capacitor with via array merging | [`workflow/run_rfcmim_2port_full.py`](workflow/run_rfcmim_2port_full.py); settings for accurate C and loss: [`more_examples/accurate_MIM_modelling/`](more_examples/accurate_MIM_modelling/) |
 | Field dumps | [`workflow/run_line_viaport_fielddump.py`](workflow/run_line_viaport_fielddump.py) |
 | Antenna with far field (NF2FF) | [`workflow/run_dual_dipole.py`](workflow/run_dual_dipole.py) |
 | Inductor compared to measurement | [`more_examples/measured_vs_simulated/more_accurate_models_L6n2/`](more_examples/measured_vs_simulated/more_accurate_models_L6n2/) |
