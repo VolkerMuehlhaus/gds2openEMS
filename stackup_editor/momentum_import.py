@@ -297,9 +297,16 @@ def _build_tree(slabs, layers, materials, warnings, derived_layers=None):
   # A metal that only shares its zmin with the via by coincidence (e.g. a thick *.ltd
   # EXPAND DOWN metal reaching the via's bottom interface) must not shrink the via to
   # nothing - only nudge while the via keeps a positive height.
+  # A via that starts at a sheet has nothing to skip: the sheet has no thickness, so any
+  # shift would leave a gap between the two (also when a thick metal shares the interface).
+  def is_sheet_layer(layer):
+    material = materials.get(layer.material_name)
+    return material is not None and material.kind == "sheet_resistor"
+
   metal_spans = [(l.zmin, l.zmax - l.zmin) for l in layers if l.kind == "metal"]
+  sheet_z = [l.zmin for l in layers if l.kind == "metal" and is_sheet_layer(l)]
   for l in layers:
-    if l.kind != "via":
+    if l.kind != "via" or any(abs(l.zmin - z) < _EPSILON_UM for z in sheet_z):
       continue
     for metal_zmin, metal_thickness in metal_spans:
       if abs(l.zmin - metal_zmin) < _EPSILON_UM and l.zmin + metal_thickness < l.zmax - _EPSILON_UM:
@@ -358,8 +365,7 @@ def _build_tree(slabs, layers, materials, warnings, derived_layers=None):
     stackup_writer.set_substrate_offset(root, f"{offset:.4f}")
 
   for name, l in zip(layer_names, layers):
-    material = materials.get(l.material_name)
-    is_sheet = material is not None and material.kind == "sheet_resistor"
+    is_sheet = is_sheet_layer(l)
     zmin = l.zmin
     zmax = zmin if is_sheet else l.zmax
     layer_type = "sheet" if is_sheet else ("via" if l.kind == "via" else "conductor")
@@ -526,11 +532,16 @@ def _parse_subst(subst_path, materials, air_thickness_um, warnings):
     interface_z = interface_pos[index]
     other_z = interface_z + thickness
     zmin, zmax = min(interface_z, other_z), max(interface_z, other_z)
+    # an Ohm/Sq material becomes a zero-thickness sheet: it sits on the interface itself,
+    # whichever way its nominal thickness grows, because that is where vias start and end
+    if materials[name].kind == "sheet_resistor":
+      zmin = zmax = interface_z
     gds_layer = el.get("layer")
     layers.append(LayerEntry(name=name, material_name=name, kind="metal",
                               gds_layer=gds_layer, zmin=zmin, zmax=zmax))
     # sheet="1" is a Momentum solver hint ("treat as electrically thin"), not a
-    # geometric zero-thickness declaration - this layer keeps its real thickness above.
+    # geometric zero-thickness declaration - a layer with a Siemens/m material keeps its
+    # real thickness above.
 
   for el in root.iter("via"):
     name = el.get("materialname")

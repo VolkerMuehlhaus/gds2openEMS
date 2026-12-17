@@ -18,6 +18,10 @@ The main new features of the last months, with the version that brought them:
 - **Stackup XML editor**: `stackupEditor` (October)
 - **Resonance estimation**: stop when the result has converged (0.6.2)
 
+## 17-Dec-2026 (not released yet)
+
+**Fix, Stackup Editor, import from ADS (`*.subst`): vias connect to sheet layers.** A layer with a material in Ohm/square, such as the MIM plate, is imported as a sheet without thickness. The via on it (Vmim) started above the sheet, by the thickness given in ADS, so the two were not connected. Such a via now starts at the sheet. If you imported a stackup with such layers before, import it again or correct Zmin of these vias. The same as in setupEM.
+
 ## 11-Dec-2026 (0.10.0, released 11-Dec-2026)
 
 **Fix, Stackup Editor, preview of metal at the edge of a dielectric:** a metal that ends at the top of its dielectric is drawn up to that edge. In flip-chip stackups it could stick out into the next dielectric, with a red "-0µm" label. Metal on top of the uppermost dielectric or below the lowest one (circuit board, backside metal) now has its own place outside; the one below was missing before.
