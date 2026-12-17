@@ -151,7 +151,9 @@ def _find_majority_suffix(names, min_count):
      name's own token (e.g. "Metal2"'s "2", "SiO2"'s "2") can never be mistaken for the
      start of the real shared suffix - only "_SG25H5Cu" is a candidate for
      "Metal2_SG25H5Cu", never "2_SG25H5Cu". Ties on count prefer the longer (more
-     specific) suffix. Returns "" if nothing clears min_count.
+     specific) suffix, then the alphabetically last one, so that the result does not
+     depend on the order of names (callers pass a set, whose order changes from run to
+     run). Returns "" if nothing clears min_count.
   """
   counts = {}
   for name in names:
@@ -166,7 +168,7 @@ def _find_majority_suffix(names, min_count):
       start = idx + 1
   if not counts:
     return ""
-  best_suffix, best_count = max(counts.items(), key=lambda kv: (kv[1], len(kv[0])))
+  best_suffix, best_count = max(counts.items(), key=lambda kv: (kv[1], len(kv[0]), kv[0]))
   return best_suffix if best_count > min_count else ""
 
 
