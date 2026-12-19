@@ -141,7 +141,20 @@ class all_simulation_ports:
       return found       
   
   def get_port_by_number (self, portnum):
-      return self.ports[portnum-1]
+      # by the number of the port, not by its place in the list: a script can add its ports in any order
+      for port in self.ports:
+          if port.portnumber == portnum:
+              return port
+      raise ValueError(f'There is no port {portnum}. Port numbers of this model: '
+                       + (', '.join(str(port.portnumber) for port in self.ports) or 'none'))
+
+  def check_port_numbers (self):
+      # for a Touchstone file, N ports need the numbers 1 to N. Returns the reason if they don't have them, else None
+      numbers = sorted(port.portnumber for port in self.ports)
+      if numbers == list(range(1, len(numbers) + 1)):
+          return None
+      return (f'The ports must be numbered 1 to {len(numbers)}, each number once, in any order. '
+              f'Port numbers of this model: {", ".join(str(number) for number in numbers)}')
 
   def get_reference_impedance (self):
       # reference impedance for utilities.write_snp(): one value if all ports use the same, else the list of the
@@ -1563,6 +1576,12 @@ def runOpenEMS (excite_ports, settings):
         model_basename = settings['model_basename'] 
 
         numThreads = settings.get('numThreads', 0)
+
+        # before the simulation, not when the S-parameters are written after it
+        wrong_numbers = simulation_ports.check_port_numbers()
+        if wrong_numbers:
+            print('[ERROR]', wrong_numbers)
+            sys.exit(1)
 
         # calculate wavelength and max_cellsize in project units
         wavelength_air = 3e8/fstop / unit
