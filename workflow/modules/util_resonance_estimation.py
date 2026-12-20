@@ -45,6 +45,7 @@
 
 import json
 import os
+import re
 import threading
 import time
 
@@ -141,7 +142,8 @@ def read_signals(excitation_path, ports, elements=None):
 
 
 def read_excitation(excitation_path):
-    """The excitation signal (et), or None while openEMS has not written it yet."""
+    """The excitation signal (et), or None while openEMS has not written it yet. It may be incomplete until the port
+    signals have samples: openEMS writes it before the first timestep."""
     fn = os.path.join(excitation_path, 'et')
     if not os.path.exists(fn):
         return None
@@ -168,7 +170,12 @@ def read_port_elements(sim_path):
 
 
 def remove_results(excitation_path):
-    """Remove extended signals and log of an earlier run, before openEMS writes new data."""
+    """Remove the signals of an earlier run, also the extended ones, and the log, before openEMS writes new data.
+    Until openEMS has written its first samples, the monitor would take the old signals for the new ones."""
+    if os.path.isdir(excitation_path):
+        for name in os.listdir(excitation_path):
+            if name in ('et', 'ht', 'simulation_model.hash') or re.fullmatch(r'(e\d+_)?port_[ui]t_\d+', name):
+                os.remove(os.path.join(excitation_path, name))
     folder = os.path.join(excitation_path, RESULT_FOLDER)
     if os.path.isdir(folder):
         for name in os.listdir(folder):
@@ -490,16 +497,16 @@ class Monitor(threading.Thread):
             last_n = 0
             cache = {}
             while not self.done.wait(CHECK_INTERVAL):
-                if exc is None:
+                sig = read_signals(self.excitation_path, self.ports, self.elements)
+                if sig is None:
+                    continue
+                if exc is None:              # after the signals: only then it is complete
                     exc = read_excitation(self.excitation_path)
                     if exc is None:
                         continue
                     te, e = exc
                     t_free = te[np.where(abs(e) > abs(e).max() * 10**(FREE_DECAY_DB / 20))[0][-1]]
                     freqs = band = None
-                sig = read_signals(self.excitation_path, self.ports, self.elements)
-                if sig is None:
-                    continue
                 sig = combine_elements(sig)   # one voltage and one current per port: cheaper fits
                 n = min(len(t) for t, _ in sig.values())
                 t = next(iter(sig.values()))[0]

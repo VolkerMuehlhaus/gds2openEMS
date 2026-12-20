@@ -6,6 +6,7 @@ Needs the openEMS / CSXCAD Python bindings (util_simulation_setup imports them),
 
 import os
 import sys
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -22,6 +23,9 @@ WAVES = {1: {1: (1.0, 0.1), 2: (0.0, 0.8)}, 2: {1: (0.0, 0.7), 2: (1.0, 0.3)}}
 
 class FakePort:
     """The CSXCAD port of one port: gives the waves of the excitation whose folder is read."""
+
+    U_filenames = I_filenames = ()
+    u_data = SimpleNamespace(ui_time=[np.array([0.0, 1e-13])])
 
     def __init__(self, number):
         self.number = number

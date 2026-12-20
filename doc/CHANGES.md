@@ -18,6 +18,12 @@ The main new features of the last months, with the version that brought them:
 - **Stackup XML editor**: `stackupEditor` (October)
 - **Resonance estimation**: stop when the result has converged (0.6.2)
 
+## 20-Dec-2026 (not released yet)
+
+**More accurate S-parameters when all ports are simulated (`utilities.calculate_Sij()`):** the waves that come back from the ports that are not excited are now taken into account. Before, these ports were taken as perfect loads, but a lumped port has a small capacitance in parallel to its resistor, so it reflects a little. This costs no simulation time. Examples at 100 GHz: a line with via ports of 10 µm height, S11 -32.8 dB instead of -33.8 dB; a short line with in-plane ports of 2 µm length, S11 0.039 instead of 0.025. S21 of both hardly changes. The results of older simulations change in the same way when you run the model script again: the simulation itself is not repeated. Where only some of the ports were simulated, the S-parameters are calculated as before.
+
+**Fix, resonance estimation: it could read files that were not complete or not new.** The check that stops openEMS started while openEMS still prepared the simulation. It could take a part of the excitation pulse for all of it, or, when a changed model was run again in the same folder, the port signals of the run before. openEMS could then stop too early, with wrong S-parameters. The old signals are now removed first, and the check waits for the new ones.
+
 ## 17-Dec-2026 (not released yet)
 
 **Fix, S-parameters when ports are not added in the order of their numbers:** a script that added port 2 before port 1 got wrong S-, Y- and Z-parameters, without a message. Ports are now found by their number, so the order doesn't matter. Scripts that add port 1 first, then port 2 and so on, as all examples do, are not affected.

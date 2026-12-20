@@ -18,6 +18,8 @@
 
 import os, tempfile, platform, sys
 
+import numpy as np
+
 from . import util_resonance_estimation as resonance_estimation
 
 
@@ -114,8 +116,66 @@ def power_wave_ratio (uf_ref_i, uf_inc_j, z0_i, z0_j):
     return uf_ref_i / uf_inc_j * (z0_j / z0_i) ** 0.5
 
 
+_waves = {}     # power waves of a port in one simulation, see port_waves()
+
+def port_waves (port, data_path, f):
+    # Power waves of one port in one simulation: a into the model, b out of it, at the frequencies f, and the time
+    # step of the port signals. Kept in memory until the signal files change, because every element of the S matrix
+    # needs the waves of all ports.
+    CSX_port = port.CSXport
+    files = [os.path.join(data_path, name) for part in getattr(CSX_port, 'elements', [CSX_port])
+             for name in part.U_filenames + part.I_filenames]
+    state = [(os.stat(name).st_mtime_ns, os.stat(name).st_size) for name in files]     # FileNotFoundError if missing
+    key = (os.path.abspath(data_path), tuple(files), port.port_Z0)
+    mark = (state, np.asarray(f, dtype=float).tobytes())
+    if key not in _waves or _waves[key][0] != mark:
+        CSX_port.CalcPort(data_path, f, port.port_Z0)
+        time = getattr(CSX_port, 'elements', [CSX_port])[0].u_data.ui_time[0]
+        root = port.port_Z0 ** 0.5
+        _waves[key] = (mark, (CSX_port.uf_inc / root, CSX_port.uf_ref / root, time[1] - time[0]))
+    return _waves[key][1]
+
+
+def solve_S_matrix (a, b):
+    # S matrix from the power waves of all ports in all simulations: a[i, k] and b[i, k] are the waves into and out of
+    # the model at port i in simulation k (more dimensions, for the frequencies, can follow). From b = S a.
+    # With b_i / a_j alone, the ports that are not excited are taken as perfect loads. They are not: the port has a
+    # capacitance in parallel to its resistor, so a little comes back from it (as for the load match of a network
+    # analyzer, which is corrected with its switch terms).
+    a, b = np.moveaxis(a, (0, 1), (-2, -1)), np.moveaxis(b, (0, 1), (-2, -1))
+    return np.moveaxis(b @ np.linalg.inv(a), (-2, -1), (0, 1))
+
+
+def S_matrix_of_all_ports (f, sim_path, simulation_ports):
+    # The S matrix, shape (ports, ports, frequencies) in the order of simulation_ports.ports, with the waves of all
+    # ports in all simulations. None if not every port has a simulation of its own, or if the simulations don't belong
+    # to one model (another time step): the folder of a port can have results of an earlier model.
+    ports = simulation_ports.ports
+    a, b, steps = [], [], []
+    for excited in ports:
+        path = get_excitation_path(sim_path, [excited.portnumber], create=False)
+        if not os.path.exists(path):
+            return None
+        data_path = resonance_estimation.result_path(path) or path
+        try:
+            waves = [port_waves(port, data_path, f) for port in ports]
+        except FileNotFoundError:
+            return None
+        a.append([w[0] for w in waves])
+        b.append([w[1] for w in waves])
+        steps.extend(w[2] for w in waves)
+    if max(steps) - min(steps) > 1e-6 * max(steps):
+        return None
+    try:
+        return solve_S_matrix(np.swapaxes(np.array(a), 0, 1), np.swapaxes(np.array(b), 0, 1))
+    except np.linalg.LinAlgError:       # a port without a signal
+        return None
+
+
 def calculate_Sij (i, j, f, sim_path, simulation_ports):
     # S-parameter calculation for one element of the S matrix.
+    # If every port was excited in its own simulation, the waves that come back from the other ports are taken into
+    # account (solve_S_matrix). Otherwise S_ij = b_i / a_j, as if the other ports were perfect loads.
     # Returns None if port j was never excited - this is the normal case for a port with
     # voltage=0 that a model script left out of its excite_portnumbers, not necessarily an
     # error. Callers must check for None before using the result (see write_snp,
@@ -134,6 +194,8 @@ def calculate_Sij (i, j, f, sim_path, simulation_ports):
 
     try:
         port_i, port_j = simulation_ports.get_port_by_number(i), simulation_ports.get_port_by_number(j)
+        S = S_matrix_of_all_ports(f, sim_path, simulation_ports)
+        # also with S: scripts can use the results in the port objects afterwards, those of the simulation of port j
         CSX_port_i = port_i.CSXport
         CSX_port_i.CalcPort(data_path, f, port_i.port_Z0)
         if i==j:
@@ -143,6 +205,9 @@ def calculate_Sij (i, j, f, sim_path, simulation_ports):
             CSX_port_j.CalcPort(data_path, f, port_j.port_Z0)
             Sij = power_wave_ratio(CSX_port_i.uf_ref, CSX_port_j.uf_inc, port_i.port_Z0, port_j.port_Z0)
 
+        if S is not None:
+            numbers = [port.portnumber for port in simulation_ports.ports]
+            return S[numbers.index(i), numbers.index(j)]
         return Sij
 
     except FileNotFoundError as e:
