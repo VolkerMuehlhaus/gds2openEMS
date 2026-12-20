@@ -20,6 +20,10 @@ The main new features of the last months, with the version that brought them:
 
 ## 17-Dec-2026 (not released yet)
 
+**Fix, S-parameters when ports are not added in the order of their numbers:** a script that added port 2 before port 1 got wrong S-, Y- and Z-parameters, without a message. Ports are now found by their number, so the order doesn't matter. Scripts that add port 1 first, then port 2 and so on, as all examples do, are not affected.
+
+**Port numbers are checked before the simulation:** `runOpenEMS()` stops at once when the ports are not numbered 1 to N, each number once. Before, such a model was simulated and then ended with an error, without an S-parameter file.
+
 **Fix, Stackup Editor, import from ADS (`*.subst`): vias connect to sheet layers.** A layer with a material in Ohm/square, such as the MIM plate, is imported as a sheet without thickness. The via on it (Vmim) started above the sheet, by the thickness given in ADS, so the two were not connected. Such a via now starts at the sheet. If you imported a stackup with such layers before, import it again or correct Zmin of these vias. The same as in setupEM.
 
 **Fix, Stackup Editor, import from ADS: the same names on every import.** The importer removes a name ending that many layers share, such as `_SG25H5Cu`. When two endings were equally common, it picked one at random, so a layer could have another name after the next import. The same as in setupEM.
