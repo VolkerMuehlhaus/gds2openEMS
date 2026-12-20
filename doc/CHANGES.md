@@ -24,6 +24,8 @@ The main new features of the last months, with the version that brought them:
 
 **Fix, resonance estimation: it could read files that were not complete or not new.** The check that stops openEMS started while openEMS still prepared the simulation. It could take a part of the excitation pulse for all of it, or, when a changed model was run again in the same folder, the port signals of the run before. openEMS could then stop too early, with wrong S-parameters. The old signals are now removed first, and the check waits for the new ones.
 
+**Fix, models with one port:** a script that uses `runOpenEMS()` stopped with an error after the simulation and didn't write the `.s1p` file. Run the script again to get the file: the simulation itself is not repeated. Scripts that write the file themselves, as `run_dual_dipole.py` does, are not affected.
+
 ## 17-Dec-2026 (not released yet)
 
 **Fix, S-parameters when ports are not added in the order of their numbers:** a script that added port 2 before port 1 got wrong S-, Y- and Z-parameters, without a message. Ports are now found by their number, so the order doesn't matter. Scripts that add port 1 first, then port 2 and so on, as all examples do, are not affected.

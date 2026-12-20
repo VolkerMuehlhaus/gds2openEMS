@@ -384,6 +384,8 @@ def write_snp (Smatrix,f, filename, z0=50):
 
     matrixsize = len(Smatrix)
     numfreq = len(f)
+    if matrixsize == 1 and getattr(Smatrix, 'ndim', 0) == 3:
+        Smatrix = Smatrix[0]        # one port as a matrix [port, port, frequency], the same as np.array([s11])
 
     # calculate_Sij() leaves a matrix entry as None if that port was never excited (voltage=0,
     # excluded from excite_portnumbers, or not yet run). Writing that into a Touchstone file

@@ -153,6 +153,18 @@ def test_one_impedance_writes_touchstone_1():
     assert text_list == text
 
 
+def test_one_port_is_written_from_a_matrix_too():
+    # runOpenEMS() passes a matrix [port, port, frequency] for any number of ports, the model scripts np.array([s11])
+    tmp = tempfile.mkdtemp()
+    s11 = [0.1 + 0.2j, 0.3 + 0.4j]
+    matrix = np.empty((1, 1, 2), dtype=object)
+    matrix[0, 0] = s11
+    text, path = snp(tmp, matrix, 50)
+    assert path.endswith('.s1p') and text.splitlines()[-2:] == ['1.000000e+09 1.000000e-01 2.000000e-01',
+                                                                '2.000000e+09 3.000000e-01 4.000000e-01']
+    assert snp(tmp, np.array([s11]), 50)[0] == text
+
+
 def test_different_impedances_write_touchstone_2_with_reference():
     tmp = tempfile.mkdtemp()
     s = np.empty((3, 3, 2), dtype=object)
