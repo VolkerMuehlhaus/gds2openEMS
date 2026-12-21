@@ -127,17 +127,19 @@ VARIABLE_COLUMNS = [
     ("Description", "Description (optional)", "text"),
 ]
 
+# headers on two lines keep the columns narrow
 MATERIAL_COLUMNS = [
     ("Name", "Name", "text"),
     ("Type", "Type", "materialtype"),
     ("Permittivity", "Permittivity", "text"),
-    ("DielectricLossTangent", "Loss Tangent", "text"),
-    ("Conductivity", "Conductivity (S/m)", "text"),
-    ("Rs", "Rs (Ohm/sq)", "text"),
-    ("TemperatureCoefficients", "Temp. Coeff.", "text"),   # not an attribute: summary of TC1/TC2/TNom/TMin/TMax, edited in a dialog
+    ("DielectricLossTangent", "Loss\nTangent", "text"),
+    ("Conductivity", "Conductivity\n(S/m)", "text"),
+    ("Rs", "Rs\n(Ohm/sq)", "text"),
+    ("TemperatureCoefficients", "Temp.\nCoeff.", "text"),   # not an attribute: summary of TC1/TC2/TNom/TMin/TMax, edited in a dialog
     ("Density", "Density", "text"),
-    ("ThermalConductivity", "Thermal Cond.", "text"),
-    ("ThermalConductivityTable", "Thermal Table", "tableref"),
+    # a constant, or a summary for a table or values per direction (ThermalConductivityTable, .xy, .z), edited
+    # in a dialog
+    ("ThermalConductivity", "Thermal Cond.\n(W/m/K)", "text"),
     ("Color", "Color", "color"),
 ]
 
@@ -1971,8 +1973,9 @@ class StackupEditorWindow(QDialog):
             strip_fn=_strip_not_applicable_material_attrs,
             not_applicable_fn=_material_not_applicable,
             blank_if_default_fn=_material_blank_if_default,
-            reload_on_attr_change={"Type"},
-            pre_set_attr_fn=self._handle_material_name_change,
+            # a typed table name turns the thermal cell into a summary
+            reload_on_attr_change={"Type", "ThermalConductivity"},
+            pre_set_attr_fn=self._material_pre_set_attr,
             header_tooltips={
                 **{attr: "Numeric value, or \"=expression\" referencing a Variable"
                    for attr in ("Permittivity", "DielectricLossTangent", "Conductivity", "Rs",
@@ -1980,12 +1983,14 @@ class StackupEditorWindow(QDialog):
                 "TemperatureCoefficients": "Optional, Conductor and Resistor materials: how Conductivity and Rs "
                                            "change with temperature (TC1, TC2, valid range). Double-click or "
                                            "\u2026 to edit.",
+                "ThermalConductivity": "Thermal conductivity for thermal simulation: a number, an \"=expression\" "
+                                       "or the name of a table from the Thermal Tables tab. \u2026 for a table or "
+                                       "values per direction (lateral, vertical).",
             },
             table_choices_fn=self._table_names,
             variable_names_fn=self._variable_names,
             invalid_fn=self._is_invalid_field,
-            directional_columns=frozenset({"ThermalConductivity", "ThermalConductivityTable",
-                                           "TemperatureCoefficients"}),
+            directional_columns=frozenset({"ThermalConductivity", "TemperatureCoefficients"}),
             directional_summary_fn=self._material_dialog_summary,
             directional_dialog_fn=self._edit_material_dialog,
         )
@@ -2122,8 +2127,8 @@ class StackupEditorWindow(QDialog):
         tables_tab = QWidget()
         tables_layout = QVBoxLayout()
         tables_hint = QLabel(
-            "Named temperature/thermal-conductivity lookup tables, referenced from a "
-            "Material's \"Thermal Table\" column. Select a table below to view/edit its "
+            "Named temperature/thermal-conductivity lookup tables, used by typing a table's "
+            "name into a Material's \"Thermal Cond.\" cell. Select a table below to view/edit its "
             "points. Points are sorted by Temperature automatically when the file is saved.")
         tables_hint.setWordWrap(True)
         tables_layout.addWidget(tables_hint)
@@ -2683,18 +2688,29 @@ class StackupEditorWindow(QDialog):
             return []
         return [t.get("Name") for t in self._tables_container(self.tree.getroot()) if t.get("Name")]
 
-    def _thermal_direction_summary(self, element, attr):
-        """Materials tab, Thermal Cond. / Thermal Table cell of a material whose thermal conductivity can differ
-           by direction (any ThermalConductivity.xy/.z or ThermalConductivityTable.xy/.z): (summary, tooltip),
-           e.g. ("0.9 \u00b7 z 0.3", ...). None for a material without them - its cells work as before."""
-        if not any(element.get(a) for a in stackup_writer.directional_attribute_names()):
+    def _thermal_summary(self, element):
+        """Materials tab, Thermal Cond. cell of a material with a table or values per direction (any
+           ThermalConductivityTable, ThermalConductivity.xy/.z or ThermalConductivityTable.xy/.z): (summary, tooltip),
+           e.g. ("0.9 \u00b7 z 0.3", ...) or ("table k_Si", ...). None for a plain constant: an editable cell."""
+        directional = any(element.get(a) for a in stackup_writer.directional_attribute_names())
+        if not directional and not element.get("ThermalConductivityTable"):
             return None
-        parts = [element.get(attr)] if element.get(attr) else []
-        parts += [f"{suffix} {element.get(f'{attr}.{suffix}')}" for suffix in stackup_reader.DIRECTION_SUFFIXES
-                  if element.get(f"{attr}.{suffix}")]
+
+        def value(suffix=""):
+            dotted = f".{suffix}" if suffix else ""
+            if element.get("ThermalConductivityTable" + dotted):
+                return "table " + element.get("ThermalConductivityTable" + dotted)
+            return element.get("ThermalConductivity" + dotted, "")
+
+        parts = [value()] if value() else []
+        parts += [f"{suffix} {value(suffix)}" for suffix in stackup_reader.DIRECTION_SUFFIXES if value(suffix)]
         summary = " \u00b7 ".join(parts)
-        if not summary and attr == "ThermalConductivity":
-            summary = "(table)"
+        if not directional:
+            tooltip = (f'Thermal conductivity over temperature from table "{element.get("ThermalConductivityTable")}" '
+                       f"(Thermal Tables tab)")
+            if element.get("ThermalConductivity"):
+                tooltip += f'\nThe constant {element.get("ThermalConductivity")} is not used: the table wins'
+            return summary, tooltip + f"\nDouble-click or {DIALOG_BUTTON_TEXT} to edit"
         try:
             variables = _build_variables_list(self._variables_container(self.tree.getroot()))
             x, _, z = stackup_reader.resolve_thermal_conductivity_xyz(element, element.get("Name"), variables)
@@ -2706,7 +2722,19 @@ class StackupEditorWindow(QDialog):
     def _material_dialog_summary(self, element, attr):
         if attr == "TemperatureCoefficients":
             return self._temperature_coefficients_summary(element)
-        return self._thermal_direction_summary(element, attr)
+        return self._thermal_summary(element)
+
+    def _material_pre_set_attr(self, element, attr, new_value):
+        """pre_set_attr_fn of the Materials editor: a rename (see _handle_material_name_change()), or a table name
+           typed into the Thermal Cond. cell, which is stored as ThermalConductivityTable."""
+        if attr == "ThermalConductivity":
+            text = new_value.strip()
+            if text in self._table_names() or (text.startswith("=") and text[1:].strip() in self._text_variable_names()):
+                element.set("ThermalConductivityTable", text)
+                element.attrib.pop("ThermalConductivity", None)
+                return True
+            return False
+        return self._handle_material_name_change(element, attr, new_value)
 
     def _edit_material_dialog(self, element, attr):
         if attr == "TemperatureCoefficients":
@@ -2715,23 +2743,19 @@ class StackupEditorWindow(QDialog):
             self._edit_thermal_directions(element)
 
     def _temperature_coefficients_summary(self, element):
-        """Materials tab, Temp. Coeff. cell: (summary, tooltip), e.g. "TC1 3.4e-3 \u00b7 TNom 26.85 \u00b7 -40..125 \u00b0C"."""
+        """Materials tab, Temp. Coeff. cell: (summary, tooltip). The summary has only TC1 and TC2, e.g.
+           "TC1 3.4e-3", to keep the column narrow; the tooltip has the temperatures."""
         given = {attr: element.get(attr) for attr in stackup_writer.TEMPERATURE_COEFFICIENT_ATTRIBUTES
                  if element.get(attr)}
-        parts = [f"{attr} {given[attr]}" for attr in ("TC1", "TC2", "TNom") if attr in given]
-        if "TMin" in given and "TMax" in given:
-            parts.append(f'{given["TMin"]}..{given["TMax"]}')
-        else:
-            parts += [f"{attr} {given[attr]}" for attr in ("TMin", "TMax") if attr in given]
-        summary = " \u00b7 ".join(parts)
-        if any(attr in given for attr in ("TNom", "TMin", "TMax")):
-            summary += " \u00b0C"
-        if summary:
-            tooltip = ("R(T) = R(TNom) \u00b7 (1 + TC1 \u00b7 \u0394T + TC2 \u00b7 \u0394T\u00b2), "
-                       "\u0394T = T \u2212 TNom, valid from TMin to TMax (\u00b0C)")
-        else:
-            tooltip = "None: Conductivity and Rs don't change with temperature"
-        return summary, tooltip + f"\nDouble-click or {DIALOG_BUTTON_TEXT} to edit"
+        if not given:
+            return "", ("None: Conductivity and Rs don't change with temperature"
+                        f"\nDouble-click or {DIALOG_BUTTON_TEXT} to edit")
+        summary = " \u00b7 ".join(f"{attr} {given[attr]}" for attr in ("TC1", "TC2") if attr in given) or "(incomplete)"
+        lines = [", ".join(f"{attr} {given[attr]}" for attr in ("TC1", "TC2") if attr in given) or "TC1 and TC2 missing",
+                 f'TNom {given.get("TNom", "missing")} \u00b0C, valid from {given.get("TMin", "missing")} '
+                 f'to {given.get("TMax", "missing")} \u00b0C',
+                 "R(T) = R(TNom) \u00b7 (1 + TC1 \u00b7 \u0394T + TC2 \u00b7 \u0394T\u00b2), \u0394T = T \u2212 TNom"]
+        return summary, "\n".join(lines) + f"\nDouble-click or {DIALOG_BUTTON_TEXT} to edit"
 
     def _edit_temperature_coefficients(self, element):
         dialog = TemperatureCoefficientsDialog(self, element, variable_names=self._variable_names())

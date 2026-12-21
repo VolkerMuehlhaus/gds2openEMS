@@ -115,9 +115,9 @@ def tc_item(window, name):
 @pytest.mark.parametrize("editor", [(TC, "")], indirect=True)
 def test_summary_column(editor):
     item = tc_item(editor, "Metal1")
-    assert item.text() == "TC1 3.4e-3 \u00b7 TNom 26.85 \u00b7 -40..125 \u00b0C"
+    assert item.text() == "TC1 3.4e-3"
     assert not item.flags() & stackupEditor.Qt.ItemIsEditable
-    assert "TMin to TMax" in item.toolTip()
+    assert "TNom 26.85 \u00b0C, valid from -40 to 125 \u00b0C" in item.toolTip()
     assert editor.materials_editor._has_dialog_button(material_row(editor, "Metal1"), "TemperatureCoefficients")
     # a resistor without coefficients: empty, with a button
     assert tc_item(editor, "RS").text() == ""
@@ -146,7 +146,7 @@ def test_dialog_writes_coefficients_and_undo(editor, monkeypatch):
     metal1 = material(editor, "Metal1")
     assert {a: metal1.get(a) for a in stackup_writer.TEMPERATURE_COEFFICIENT_ATTRIBUTES} == {
         "TC1": "3.4e-3", "TC2": None, "TNom": "26.85", "TMin": "-40", "TMax": "125"}
-    assert tc_item(editor, "Metal1").text().startswith("TC1 3.4e-3")
+    assert tc_item(editor, "Metal1").text() == "TC1 3.4e-3"
     assert stackup_writer.validate_stackup(editor.tree.getroot()) == []
 
     editor.undo()

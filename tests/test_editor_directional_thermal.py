@@ -1,8 +1,9 @@
 # Direction-dependent thermal conductivity in the Stackup Editor (ThermalConductivity.xy / .z and
 # ThermalConductivityTable.xy / .z, gds2palace stackup reader 1.11.0):
 #  - stackup_writer: validation, schemaVersion "3.2" on save, a newer schemaVersion is never lowered,
-#  - Materials tab: a "..." button on Thermal Cond. / Thermal Table, a read-only summary for a direction-dependent
-#    material, DirectionalValueDialog writing the attributes (with undo), legacy conversion removing them,
+#  - Materials tab: one Thermal Cond. column with a "..." button, a read-only summary for a direction-dependent
+#    material or a table (a table name typed into the cell is stored as ThermalConductivityTable),
+#    DirectionalValueDialog writing the attributes (with undo), legacy conversion removing them,
 #  - DirectionalValueDialog: one field per direction for a constant or a table, inherited value as placeholder.
 #
 # The Stackup Editor tests of setupEM, for this repository's copy of the editor (stackup_editor/).
@@ -124,9 +125,32 @@ def test_directional_material_shows_summary(editor):
     assert editor.materials_editor._has_dialog_button(material_row(editor, "SiO2"), "ThermalConductivity")
     # a resistor has no thermal values: no button
     assert not editor.materials_editor._has_dialog_button(material_row(editor, "RS"), "ThermalConductivity")
-    # the table column of a direction-dependent material shows its (empty) table summary and a button
-    cell = table.cellWidget(row, column(editor, "ThermalConductivityTable"))
-    assert cell.findChild(QLabel) is not None
+    # one thermal column, with two-line headers
+    assert "ThermalConductivityTable" not in [a for a, _h, _k in stackupEditor.MATERIAL_COLUMNS]
+    assert table.horizontalHeaderItem(column(editor, "ThermalConductivity")).text() == "Thermal Cond.\n(W/m/K)"
+
+
+@pytest.mark.parametrize("editor", ['ThermalConductivity="2" ThermalConductivityTable="k_vert"'], indirect=True)
+def test_table_shows_summary(editor):
+    item = editor.materials_editor.table.item(material_row(editor, "Mold"), column(editor, "ThermalConductivity"))
+    assert item.text() == "table k_vert"
+    assert not item.flags() & stackupEditor.Qt.ItemIsEditable
+    assert "table wins" in item.toolTip()
+
+
+@pytest.mark.parametrize("editor", ['ThermalConductivity="1.4"'], indirect=True)
+def test_typed_table_name_becomes_a_table(editor):
+    materials = editor.materials_editor
+    mold = materials.row_elements[material_row(editor, "Mold")]
+    materials._set_attr(mold, "ThermalConductivity", "k_vert")
+    assert mold.get("ThermalConductivityTable") == "k_vert" and "ThermalConductivity" not in mold.attrib
+    materials.reload()
+    item = materials.table.item(material_row(editor, "Mold"), column(editor, "ThermalConductivity"))
+    assert item.text() == "table k_vert"
+    # any other text stays a constant, as before (and is reported by the check)
+    sio2 = materials.row_elements[material_row(editor, "SiO2")]
+    materials._set_attr(sio2, "ThermalConductivity", "no_such_table")
+    assert sio2.get("ThermalConductivity") == "no_such_table" and "ThermalConductivityTable" not in sio2.attrib
 
 
 @pytest.mark.parametrize("editor", ['ThermalConductivity="1.4"'], indirect=True)
