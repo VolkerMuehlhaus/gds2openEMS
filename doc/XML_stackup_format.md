@@ -36,7 +36,7 @@ stackup) and [`SG13G2_with_resistors_200um.xml`](../more_examples/resistors_sg13
 
 `schemaVersion` doesn't change how the reader parses a file (no attribute's meaning branches
 on it) — but `read_substrate()` does print a warning if a file declares a `schemaVersion`
-newer than `util_stackup_reader.SUPPORTED_SCHEMA_VERSION` (currently `"3.2"`), since such a
+newer than `util_stackup_reader.SUPPORTED_SCHEMA_VERSION` (currently `"3.3"`), since such a
 file may use attributes this version of the reader doesn't know about yet.
 
 ## `<Materials>`
@@ -184,10 +184,10 @@ that is itself modeled with negative z). A negative `Offset` shifts the layers d
 | Attribute | Required | Default | Description |
 |-----------|----------|---------|--------------|
 | `Name`    | yes      | —       | Layer name, used for lookups (`getbylayername`) and in port definitions (`from_layername`/`to_layername` etc. elsewhere in the pipeline). Must be unique across `<Layers>`, and must not collide with a `<Dielectric>` name (see `Reference` below). |
-| `Type`    | yes      | —       | `conductor`, `via`, `dielectric`, or `sheet` (see below). |
+| `Type`    | yes      | —       | `conductor`, `via`, `dielectric`, `sheet`, or `thermal` (see below). |
 | `Material`| yes      | —       | References a `<Material>` by name, or the reserved keyword `"PEC"` (see below). |
 | `Zmin`    | yes      | —       | Bottom z-position — absolute, or an offset from `Reference`'s edge if `Reference` is set (see below). |
-| `Zmax`    | yes      | —       | Top z-position, same absolute-vs-offset rule as `Zmin`. Equal to `Zmin` forces `Type` to `sheet` regardless of the stated `Type`; the numbers are compared, so `Zmin="0.4" Zmax="0.40"` is a sheet too (stackup reader 1.10.0 and newer). |
+| `Zmax`    | yes      | —       | Top z-position, same absolute-vs-offset rule as `Zmin`. Equal to `Zmin` forces `Type` to `sheet` regardless of the stated `Type`; the numbers are compared, so `Zmin="0.4" Zmax="0.40"` is a sheet too (stackup reader 1.10.0 and newer). A `thermal` layer is the exception: it stops with an error. |
 | `Layer`   | yes      | —       | GDSII layer number. Also used as the target layer number for a [derived layer](#derivedlayers-boolean-operations-on-layers), in which case its geometry does not need to exist directly in the GDSII file. |
 | `Reference` | no     | —       | Name of another `<Dielectric>` or `<Layer>` to position this layer relative to. When set, `Zmin`/`Zmax` are reinterpreted as offsets from the resolved reference edge instead of absolute z (positive = up). Dielectric and Layer names share one namespace for this lookup, so a name must not exist as both. |
 | `ReferenceEdge` | no | `Top`   | `Top` or `Bottom` (case-insensitive). Only meaningful with `Reference` set. For a `<Dielectric>` target: its top/bottom z. For a `<Layer>` target: its `Zmax`/`Zmin`. |
@@ -200,6 +200,12 @@ Layer `Type` meanings:
   stack in `<Dielectrics>`.
 - **`sheet`** — zero-thickness layer (`Zmin == Zmax`), typically paired with a `Resistor`
   material for sheet-resistance elements.
+- **`thermal`** — a layer for thermal models only (`schemaVersion="3.3"`, stackup reader 1.12.0), for example a
+  thin film resistor's body that takes a heat source in gds2palace's Elmer thermal models, while the same GDS layer is
+  a resistive sheet for EM. openEMS models always leave it out: `read_substrate()` doesn't return it in `metals_list`,
+  so it is neither read from the GDSII file nor built, also where shapes are drawn. The Stackup Editor shows it. It
+  is read and checked like in gds2palace, so both readers accept the same files; see "Thermal-only layers" in
+  gds2palace's `XML_stackup_format.md`.
 
 > **Reserved keyword `Material="PEC"`:** valid on a `conductor`, `via`, or `sheet` layer with no
 > matching `<Material>` entry at all — it bypasses the `<Materials>` list entirely and is

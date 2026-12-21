@@ -82,8 +82,13 @@
 #              misspelled Datatype or Priority was ignored without a message) and names the closest
 #              known one (check_unknown_names(), KNOWN_ATTRIBUTES);
 #              dielectric_layers_list.find_priority_overlap_pairs() for the Stackup Preview. Same as gds2palace's reader.
+# 21 Dec 2026: 1.12.0: Type="thermal" on <Layer> (schema "3.3"): a layer that exists only in thermal models,
+#              a body like a conductor there (metal_layer.is_thermal, and is_metal too); EM models leave it
+#              out (metal_layers_list.without_thermal_layers()). It is no neighbor above or below of another
+#              layer. Its Zmax must be above its Zmin, and its material needs a thermal conductivity.
+#              Same as gds2palace's reader; openEMS models always leave such a layer out.
 
-__version__ = "1.11.1"
+__version__ = "1.12.0"
 
 import os
 import math
@@ -98,8 +103,9 @@ import xml.etree.ElementTree
 # attributes this version of the reader doesn't know about yet. Bump this whenever a schema
 # change actually needs a newer reader to be interpreted correctly (e.g. Reference/
 # ReferenceEdge bumped the format to "3.0"; <Variables>/"=" expressions bumped it to "3.1";
-# direction-dependent thermal conductivity (.xy/.z attributes) bumped it to "3.2").
-SUPPORTED_SCHEMA_VERSION = "3.2"
+# direction-dependent thermal conductivity (.xy/.z attributes) bumped it to "3.2"; thermal-only layers,
+# Type="thermal", bumped it to "3.3").
+SUPPORTED_SCHEMA_VERSION = "3.3"
 
 # Reserved Layer Material="..." name for an ideal conductor. Recognized case-insensitively
 # directly on metal_layer.material by util_simulation_setup.py, bypassing
@@ -1643,8 +1649,9 @@ class metal_layer:
     zmin_attr = resolve_attr(data, "Zmin", None, variables)
     zmax_attr = resolve_attr(data, "Zmax", None, variables)
     # force to sheet if zero thickness (resolved-value compare, same convention whether Zmin/Zmax are absolute or offsets);
-    # compare the numbers, so "0.4" and "0.40" are equal too
-    if _same_number(zmin_attr, zmax_attr):
+    # compare the numbers, so "0.4" and "0.40" are equal too. Not a thermal-only layer, which is always a volume:
+    # _finalize_type_flags() stops it
+    if _same_number(zmin_attr, zmax_attr) and self.type != "THERMAL":
       self.type = "SHEET"
 
     self.is_used = False
@@ -1668,17 +1675,24 @@ class metal_layer:
 
 
   def _finalize_type_flags (self):
-    """Set thickness and is_via/is_metal/is_dielectric/is_sheet from self.type, and check sheet consistency.
+    """Set thickness and is_via/is_metal/is_dielectric/is_sheet/is_thermal from self.type, and check sheet and
+       thermal layer consistency.
        Requires self.zmin/self.zmax to already be concrete floats. Called from __init__ directly for
        absolute-position layers, or from resolve() once a Reference-based layer's offsets are resolved.
     """
     if self.type == "SHEET" and not self.zmin==self.zmax:
       print('ERROR: Layer ', self.name, ' is defined as sheet layer, but zmax is different from zmin. This is not valid!')
       exit(1)
+    if self.type == "THERMAL" and not self.zmax > self.zmin:
+      print(f'ERROR: Layer {self.name} has Type="thermal", which is a volume: its Zmax must be above its Zmin.')
+      exit(1)
 
     self.thickness = self.zmax-self.zmin
     self.is_via = (self.type=="VIA")
-    self.is_metal = (self.type=="CONDUCTOR")
+    # a thermal-only layer (Type="thermal") is a body like a conductor in thermal models, and EM models leave it
+    # out (metal_layers_list.without_thermal_layers()), so it is also is_metal
+    self.is_thermal = (self.type=="THERMAL")
+    self.is_metal = (self.type=="CONDUCTOR") or self.is_thermal
     self.is_dielectric = (self.type=="DIELECTRIC")
     self.is_sheet = (self.type=="SHEET")
 
@@ -1804,6 +1818,24 @@ class metal_layers_list:
     if found==[]:
       found = None
     return found  
+
+
+  def without_thermal_layers (self):
+    """The layers of an EM model: a list like this one without the thermal-only layers (Type="thermal"). The
+       layer objects are the same. Thermal-only layers are no neighbors of other layers (sort_and_evaluate()), so
+       above, below and the orphan layers stay right.
+    Returns:
+        metal_layers_list: this list itself if it has no thermal-only layer, else a new list
+    """
+    if not any(getattr(metal, "is_thermal", False) for metal in self.metals):
+      return self
+    em = metal_layers_list()
+    em.metals = [metal for metal in self.metals if not getattr(metal, "is_thermal", False)]
+    em.lowest = em.metals[0] if em.metals else None
+    em.highest = em.metals[-1] if em.metals else None
+    em.orphan_layers = [layer for layer in self.orphan_layers if not getattr(layer, "is_thermal", False)]
+    em.derived_layers = self.derived_layers
+    return em
 
 
   def getallplanarmetals (self):
@@ -1934,20 +1966,27 @@ class metal_layers_list:
 
     layer_group_id = _group_id_map(groups, "layers") if groups is not None else {}
 
-    # Build above/below relationships efficiently
+    # Build above/below relationships efficiently. A thermal-only layer (Type="thermal") is no neighbor: it is not
+    # in EM models, and in thermal models a body that touches or overlaps another one simply conducts heat into it
     for i, layer in enumerate(self.metals):
+        if getattr(layer, "is_thermal", False):
+            continue
         gid = layer_group_id.get(layer)
         # Layers above: all layers with zmin >= current zmax
         for other in self.metals[i+1:]:
+            if getattr(other, "is_thermal", False):
+                continue
             if abs(other.zmin - layer.zmax) < delta and _same_chiplet_scope(gid, layer_group_id.get(other)):
                 layer.above.append(other)
         # Layers below: all layers with zmax <= current zmin
         for other in self.metals[:i]:
+            if getattr(other, "is_thermal", False):
+                continue
             if abs(other.zmax - layer.zmin) < delta and _same_chiplet_scope(gid, layer_group_id.get(other)):
                 layer.below.append(other)
 
     # Identify orphan layers (no above or below)
-    self.orphan_layers = [layer for layer in self.metals if not layer.above and not layer.below]
+    self.orphan_layers = [layer for layer in self.metals if not layer.above and not layer.below and not getattr(layer, "is_thermal", False)]
 
 
 # -------------------- derived layers (boolean operations on other layers) ---------------------------
@@ -2222,7 +2261,11 @@ def read_substrate (XML_filename, variable_overrides=None):
     check_schema_version(substrate_root)
     check_unknown_names(substrate_root)
 
-    return parse_substrate(substrate_root, variable_overrides)
+    # openEMS models never have thermal-only layers (Type="thermal", schema 3.3): they are left out here,
+    # because model scripts use metals_list directly (layer numbers for read_gds(), geometry, mesh lines).
+    # The Stackup Editor calls parse_substrate() and still shows them.
+    materials_list, dielectrics_list, metals_list = parse_substrate(substrate_root, variable_overrides)
+    return materials_list, dielectrics_list, metals_list.without_thermal_layers()
 
   else:
     print('XML stackup file not found: ', XML_filename)
@@ -2325,6 +2368,19 @@ def parse_substrate (substrate_root, variable_overrides=None):
 
   # resolve Reference-based layers (offsets from a Dielectric or another Layer edge) into absolute zmin/zmax
   metals_list.resolve_references(dielectrics_list)
+
+  # a thermal-only layer is a body in thermal models: its material needs a thermal conductivity
+  for metal in metals_list.metals:
+    if metal.is_thermal and str(metal.material).upper() != PEC_MATERIAL_NAME:
+      material = materials_list.get_by_name(metal.material)
+      if material is None:
+        print(f'ERROR: Layer {metal.name} has Type="thermal" and Material="{metal.material}", which is not in '
+              '<Materials>.')
+        exit(1)
+      if not any(spec.is_table() or spec.value > 0 for spec in material.thermal_xyz):
+        print(f'ERROR: Layer {metal.name} has Type="thermal", but its material {material.name} has no thermal '
+              'conductivity. Give the material a ThermalConductivity or a ThermalConductivityTable.')
+        exit(1)
 
   # detect a multi-chiplet stackup (interposer + side-by-side chiplet dies) purely from the
   # Reference graph - see dielectric_layers_list.detect_chiplet_groups(). Attached to

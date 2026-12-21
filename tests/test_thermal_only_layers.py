@@ -1,0 +1,127 @@
+"""Thermal-only layers (stackup reader 1.12.0, schemaVersion 3.3): a <Layer Type="thermal"> is meant for gds2palace's
+Elmer thermal models. openEMS models leave it out, also when shapes are drawn on its GDS layer: read_substrate()
+doesn't return it in metals_list. parse_substrate(), which the Stackup Editor uses, keeps it. The reader checks are
+the same as in gds2palace.
+
+    python -m pytest tests/test_thermal_only_layers.py
+"""
+import os
+import sys
+import xml.etree.ElementTree as ET
+
+import pytest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+WORKFLOW = os.path.join(HERE, "..", "workflow")
+sys.path.insert(0, WORKFLOW)
+from gds2openEMS import util_stackup_reader as stackup_reader  # noqa: E402
+
+STACKUP = '''<?xml version="1.0" encoding="UTF-8"?>
+<Stackup schemaVersion="3.3">
+  <Materials>
+    <Material Name="Oxide" Type="Dielectric" Permittivity="4.1" ThermalConductivity="1.1" />
+    <Material Name="Cu" Type="Conductor" Conductivity="5.8e7" ThermalConductivity="400" />
+    <Material Name="Poly" Type="Conductor" ThermalConductivity="{poly_k}" />
+    <Material Name="Film" Type="Resistor" Rs="25" />
+  </Materials>
+  <ELayers LengthUnit="um">
+    <Dielectrics>
+      <Dielectric Name="Oxide" Material="Oxide" Zmin="0" Zmax="50" />
+    </Dielectrics>
+    <Layers>
+      <Layer Name="M_A" Type="conductor" Zmin="20" Zmax="21" Material="Cu" Layer="10" />
+      <Layer Name="FILM" Type="sheet" Zmin="10" Zmax="10" Material="Film" Layer="11" />
+      <Layer Name="FILM_BODY" Type="thermal" Zmin="10" Zmax="{body_zmax}" Material="Poly" Layer="11" />
+      <Layer Name="HEAT_ONLY" Type="thermal" Zmin="25" Zmax="26" Material="Poly" Layer="14" />
+    </Layers>
+  </ELayers>
+</Stackup>'''
+
+
+def write_stackup(tmp_path, body_zmax="10.5", poly_k="20"):
+    xml = tmp_path / "stackup.xml"
+    xml.write_text(STACKUP.format(body_zmax=body_zmax, poly_k=poly_k), encoding="utf-8")
+    return str(xml)
+
+
+def test_read_substrate_leaves_thermal_layers_out(tmp_path):
+    _, _, metals = stackup_reader.read_substrate(write_stackup(tmp_path))
+    assert [m.name for m in metals.metals] == ["FILM", "M_A"]
+    assert sorted(metals.getlayernumbers()) == [10, 11]
+    assert metals.getbylayername("HEAT_ONLY") is None
+    assert [m.name for m in metals.getallbylayernumber(11)] == ["FILM"]
+
+
+def test_the_stackup_editor_still_sees_them(tmp_path):
+    root = ET.parse(write_stackup(tmp_path)).getroot()
+    _, _, metals = stackup_reader.parse_substrate(root)
+    thermal = {m.name for m in metals.metals if m.is_thermal}
+    assert thermal == {"FILM_BODY", "HEAT_ONLY"}
+    assert all(m.is_metal for m in metals.metals if m.is_thermal)
+    assert {m.name for m in metals.without_thermal_layers().metals} == {"FILM", "M_A"}
+
+
+def test_schema_3_3_is_supported(tmp_path, capsys):
+    stackup_reader.read_substrate(write_stackup(tmp_path))
+    assert stackup_reader.SUPPORTED_SCHEMA_VERSION == "3.3"
+    assert "newer" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("change", [{"body_zmax": "10"}, {"poly_k": "0"}])
+def test_wrong_thermal_layer_stops(tmp_path, change):
+    with pytest.raises(SystemExit):
+        stackup_reader.read_substrate(write_stackup(tmp_path, **change))
+
+
+def build_line(tmp_path, monkeypatch, stackup_file):
+    """The via port line of workflow/run_line_viaport.py, as in test_full_xml.py, with the given stackup; returns
+    the ContinuousStructure of the model file as text."""
+    pytest.importorskip("openEMS")
+    import numpy as np
+    from openEMS import openEMS
+    from gds2openEMS import gds_reader, simulation_setup
+    monkeypatch.setattr(simulation_setup.os, "system", lambda command: 0)   # no AppCSXCAD window
+    settings = {'preview_only': True, 'unit': 1e-6, 'margin': 50, 'fstart': 0, 'fstop': 110e9, 'numfreq': 11,
+                'refined_cellsize': 1, 'cells_per_wavelength': 20, 'energy_limit': -40,
+                'Boundaries': ['PEC', 'PEC', 'PEC', 'PEC', 'PMC', 'MUR']}
+    ports = simulation_setup.all_simulation_ports()
+    for n, layer in ((1, 201), (2, 202)):
+        ports.add_port(simulation_setup.simulation_port(portnumber=n, voltage=1, port_Z0=50, source_layernum=layer,
+                                                        from_layername='Metal1', to_layername='TopMetal2',
+                                                        direction='z'))
+    materials, dielectrics, metals = stackup_reader.read_substrate(stackup_file)
+    layers = metals.getlayernumbers() + ports.portlayers
+    polygons = gds_reader.read_gds(os.path.join(WORKFLOW, "line_simple_viaport.gds"), layers, purposelist=[0],
+                                   metals_list=metals)
+    FDTD = openEMS(EndCriteria=np.exp(-40 / 10 * np.log(10)))
+    FDTD.SetGaussExcite(55e9, 55e9)
+    FDTD.SetBoundaryCond(settings['Boundaries'])
+    settings.update({'simulation_ports': ports, 'materials_list': materials, 'dielectrics_list': dielectrics,
+                     'metals_list': metals, 'layernumbers': layers, 'allpolygons': polygons,
+                     'sim_path': str(tmp_path), 'model_basename': 'line', 'excite_portnumbers': [1]})
+    simulation_setup.setupSimulation(FDTD=FDTD, settings=settings)
+    excitation_path = simulation_setup.runSimulation(FDTD=FDTD, settings=settings)
+    csx = ET.parse(os.path.join(excitation_path, 'line.xml')).getroot().find('ContinuousStructure')
+    # CSXCAD gives a material without a Color attribute a random color
+    for parent in csx.iter():
+        for color in [child for child in parent if child.tag in ('FillColor', 'EdgeColor')]:
+            parent.remove(color)
+    return ET.tostring(csx, encoding="unicode")
+
+
+def test_openems_model_is_the_same_with_a_thermal_layer_on_metal1(tmp_path, monkeypatch):
+    """A thermal-only layer on Metal1's GDS layer, where the line is drawn: the model is the same as without it."""
+    legacy = os.path.join(WORKFLOW, "..", "XML_stackup", "legacy", "SG13G2_nosub.xml")
+    with open(legacy, encoding="utf-8") as f:
+        text = f.read()
+    thermal = (text.replace('schemaVersion="2.0"', 'schemaVersion="3.3"')
+               .replace('</Materials>', '<Material Name="HeatBody" Type="Conductor" ThermalConductivity="100" />\n'
+                                        '    </Materials>')
+               .replace('</Layers>', '<Layer Name="HEAT_M1" Type="thermal" Zmin="1.0400" Zmax="3.0000" '
+                                     'Material="HeatBody" Layer="8" />\n      </Layers>'))
+    assert thermal.count("HEAT_M1") == 1 and thermal.count("HeatBody") == 2
+    with_thermal = tmp_path / "with_thermal.xml"
+    with_thermal.write_text(thermal, encoding="utf-8")
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    assert build_line(tmp_path / "a", monkeypatch, str(with_thermal)) == build_line(tmp_path / "b", monkeypatch, legacy)

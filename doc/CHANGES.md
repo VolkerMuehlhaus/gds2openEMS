@@ -6,6 +6,7 @@ This is an (incomplete) list of changes and new features.
 
 The main new features of the last months, with the version that brought them:
 
+- **Stackup format 3.3**: layers for thermal models only, left out of openEMS models (0.12.0)
 - **More accurate S-parameters** when all ports are simulated; ports found by their number (0.11.0)
 - **Assemblies of dies**: drawn outlines of dielectrics exact, dies that are not in the layout left out (0.10.0)
 - **Fill factor of merged vias**, stored by gds_prepare_for_EM and setupEM (0.8.2)
@@ -18,6 +19,10 @@ The main new features of the last months, with the version that brought them:
 - **`convert2settings`**: older model scripts converted to the `settings[]` syntax (26 October)
 - **Stackup XML editor**: `stackupEditor` (October)
 - **Resonance estimation**: stop when the result has converged (0.6.2)
+
+## 21-Dec-2026 (0.12.0)
+
+**Stackup format 3.3: layers for thermal models only.** A stackup layer with `Type="thermal"` is meant for gds2palace's Elmer thermal models, for example the body of a thin film resistor that takes a heat source, while the same GDS layer is a resistive sheet for EM. openEMS models leave such a layer out, also where shapes are drawn on it. Stackup files of format 3.3 can therefore be used for openEMS too; before, the stackup reader warned that the file was newer than it is. See [XML_stackup_format.md](XML_stackup_format.md).
 
 ## 17-21-Dec-2026 (0.11.0, released 21-Dec-2026)
 
