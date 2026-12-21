@@ -6,6 +6,7 @@ This is an (incomplete) list of changes and new features.
 
 The main new features of the last months, with the version that brought them:
 
+- **More accurate S-parameters** when all ports are simulated; ports found by their number (0.11.0)
 - **Assemblies of dies**: drawn outlines of dielectrics exact, dies that are not in the layout left out (0.10.0)
 - **Fill factor of merged vias**, stored by gds_prepare_for_EM and setupEM (0.8.2)
 - **Stackup format 3.2**: Priority, datatype per layer, limits for stackup variables, also in the Stackup Editor (0.8.1)
@@ -18,19 +19,15 @@ The main new features of the last months, with the version that brought them:
 - **Stackup XML editor**: `stackupEditor` (October)
 - **Resonance estimation**: stop when the result has converged (0.6.2)
 
-## 21-Dec-2026 (not released yet)
+## 17-21-Dec-2026 (0.11.0, released 21-Dec-2026)
 
 **Fix, `runOpenEMS()` ignored `settings['no_gui']`:** it opened the AppCSXCAD preview window anyway, and an unattended run waited until the window was closed. Scripts that call `setupSimulation()` and `runSimulation()` themselves were not affected.
-
-## 20-Dec-2026 (not released yet)
 
 **More accurate S-parameters when all ports are simulated (`utilities.calculate_Sij()`):** the waves that come back from the ports that are not excited are now taken into account. Before, these ports were taken as perfect loads, but a lumped port has a small capacitance in parallel to its resistor, so it reflects a little. This costs no simulation time. Examples at 100 GHz: a line with via ports of 10 µm height, S11 -32.8 dB instead of -33.8 dB; a short line with in-plane ports of 2 µm length, S11 0.039 instead of 0.025. S21 of both hardly changes. The results of older simulations change in the same way when you run the model script again: the simulation itself is not repeated. Where only some of the ports were simulated, the S-parameters are calculated as before.
 
 **Fix, resonance estimation: it could read files that were not complete or not new.** The check that stops openEMS started while openEMS still prepared the simulation. It could take a part of the excitation pulse for all of it, or, when a changed model was run again in the same folder, the port signals of the run before. openEMS could then stop too early, with wrong S-parameters. The old signals are now removed first, and the check waits for the new ones.
 
 **Fix, models with one port:** a script that uses `runOpenEMS()` stopped with an error after the simulation and didn't write the `.s1p` file. Run the script again to get the file: the simulation itself is not repeated. Scripts that write the file themselves, as `run_dual_dipole.py` does, are not affected.
-
-## 17-Dec-2026 (not released yet)
 
 **Fix, S-parameters when ports are not added in the order of their numbers:** a script that added port 2 before port 1 got wrong S-, Y- and Z-parameters, without a message. Ports are now found by their number, so the order doesn't matter. Scripts that add port 1 first, then port 2 and so on, as all examples do, are not affected.
 
