@@ -18,6 +18,10 @@ The main new features of the last months, with the version that brought them:
 - **Stackup XML editor**: `stackupEditor` (October)
 - **Resonance estimation**: stop when the result has converged (0.6.2)
 
+## 21-Dec-2026 (not released yet)
+
+**Fix, `runOpenEMS()` ignored `settings['no_gui']`:** it opened the AppCSXCAD preview window anyway, and an unattended run waited until the window was closed. Scripts that call `setupSimulation()` and `runSimulation()` themselves were not affected.
+
 ## 20-Dec-2026 (not released yet)
 
 **More accurate S-parameters when all ports are simulated (`utilities.calculate_Sij()`):** the waves that come back from the ports that are not excited are now taken into account. Before, these ports were taken as perfect loads, but a lumped port has a small capacitance in parallel to its resistor, so it reflects a little. This costs no simulation time. Examples at 100 GHz: a line with via ports of 10 µm height, S11 -32.8 dB instead of -33.8 dB; a short line with in-plane ports of 2 µm length, S11 0.039 instead of 0.025. S21 of both hardly changes. The results of older simulations change in the same way when you run the model script again: the simulation itself is not repeated. Where only some of the ports were simulated, the S-parameters are calculated as before.
