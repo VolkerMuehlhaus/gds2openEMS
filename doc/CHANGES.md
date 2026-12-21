@@ -28,6 +28,8 @@ The main new features of the last months, with the version that brought them:
 
 **Simulators of a stackup.** `<Stackup Simulators="palace elmer openems">` names the simulators a stackup is made for. If it doesn't name openEMS, the model is still built, with a warning in the log.
 
+**Stackup Editor: temperature coefficients and simulators.** The Materials tab has a column **Temp. Coeff.** for Conductor and Resistor materials, with a dialog for TC1, TC2, the nominal temperature and the valid range (°C); cells that don't apply to a material's type are grey. The File Description tab has checkboxes for the simulators a stackup is made for. Convert to legacy format removes the format 4.0 items.
+
 ## 17-21-Dec-2026 (0.11.0, released 21-Dec-2026)
 
 **Fix, `runOpenEMS()` ignored `settings['no_gui']`:** it opened the AppCSXCAD preview window anyway, and an unattended run waited until the window was closed. Scripts that call `setupSimulation()` and `runSimulation()` themselves were not affected.

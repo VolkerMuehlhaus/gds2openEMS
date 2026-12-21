@@ -1128,6 +1128,40 @@ def _int_problem(value, known_variable_names):
   return None
 
 
+def _temperature_coefficient_problems(el, label, known_variable_names):
+  """Problems with a Material's TC1/TC2/TNom/TMin/TMax (schemaVersion 4.0), the same rules as the reader's
+     material.read_temperature_coefficients(). Range checks only where all three temperatures are numbers."""
+  given = {attr: el.get(attr) for attr in TEMPERATURE_COEFFICIENT_ATTRIBUTES if el.get(attr) not in (None, "")}
+  if not given:
+    return []
+  problems = []
+  for attr, value in given.items():
+    problem = _numeric_problem(value, known_variable_names)
+    if problem:
+      problems.append(f"Material '{label}' has invalid {attr}='{value}' ({problem})")
+  if not ({"TC1", "TC2"} & set(given)):
+    problems.append(f"Material '{label}' has {', '.join(given)} without TC1 or TC2")
+    return problems
+  missing = [attr for attr in ("TNom", "TMin", "TMax") if attr not in given]
+  if missing:
+    problems.append(f"Material '{label}': temperature coefficients need TNom, TMin and TMax (degC, the valid range "
+                    f"of the data); missing: {', '.join(missing)}")
+  mtype = (el.get("Type") or "").upper()
+  if mtype and mtype not in ("CONDUCTOR", "RESISTOR"):
+    problems.append(f"Material '{label}': temperature coefficients are supported on Conductor and Resistor "
+                    f"materials only")
+  if not missing and all(_is_float(given[attr]) for attr in ("TNom", "TMin", "TMax")):
+    tnom, tmin, tmax = (float(given[attr]) for attr in ("TNom", "TMin", "TMax"))
+    if not (tmin < tmax and tmin <= tnom <= tmax):
+      problems.append(f"Material '{label}': TMin < TMax is required, with TNom between them")
+    elif all(_is_float(given.get(attr, "0")) for attr in ("TC1", "TC2")):
+      tc1, tc2 = float(given.get("TC1", 0)), float(given.get("TC2", 0))
+      for limit in (tmin, tmax):
+        if 1 + tc1 * (limit - tnom) + tc2 * (limit - tnom) ** 2 <= 0:
+          problems.append(f"Material '{label}': TC1/TC2 give a resistance of 0 or below at {limit:g} degC")
+  return problems
+
+
 def validate_stackup(root):
   """Validate Variables/Tables/Materials/Dielectrics/Layers/DerivedLayers against the rules
      in XML_stackup_format.md.
@@ -1302,6 +1336,8 @@ def validate_stackup(root):
           if el.get(f"ThermalConductivityTable.{suffix}"):
             errors.append(f"Material '{label}' has both ThermalConductivity.{suffix} and "
                           f"ThermalConductivityTable.{suffix} (a constant or a table per direction)")
+
+      errors += _temperature_coefficient_problems(el, label, known_variable_names)
 
   dielectrics_el = get_dielectrics_element(root)
   dielectric_names = []
