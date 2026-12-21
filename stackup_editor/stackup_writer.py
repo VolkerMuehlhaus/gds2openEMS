@@ -379,7 +379,8 @@ def stamp_format_32_comment(root):
       f"version {FORMAT_32_MIN_READER_VERSION} or newer "))
 
 
-# The stamp of a file that needs schemaVersion "3.3": thermal-only layers (<Layer Type="thermal">).
+# The stamp of a file that needs schemaVersion "3.3": thermal-only layers (<Layer Type="thermal">), temperature
+# coefficients (TC1/TC2/TNom/TMin/TMax on <Material>), Simulators on <Stackup>.
 FORMAT_33_COMMENT_PREFIX = "Stackup format 3.3 features used"
 FORMAT_33_MIN_READER_VERSION = "1.12.0"   # the reader that introduced schemaVersion "3.3"
 
@@ -389,17 +390,43 @@ def _uses_thermal_layers(root):
   return any((el.get("Type") or "").strip().lower() == "thermal" for el in root.iter("Layer"))
 
 
+TEMPERATURE_COEFFICIENT_ATTRIBUTES = ("TC1", "TC2", "TNom", "TMin", "TMax")
+
+
+def _uses_temperature_coefficients(root):
+  """True if any Material has a temperature coefficient attribute."""
+  return any(el.get(attr) not in (None, "") for el in root.iter("Material") for attr in TEMPERATURE_COEFFICIENT_ATTRIBUTES)
+
+
+def _uses_simulators(root):
+  """True if the <Stackup> names the simulators it is made for."""
+  return (root.get("Simulators") or "").strip() != ""
+
+
+def format_33_features_used(root):
+  """The schemaVersion "3.3" features this stackup uses, as short names for the stamp comment."""
+  features = []
+  if _uses_thermal_layers(root):
+    features.append("thermal-only layers")
+  if _uses_temperature_coefficients(root):
+    features.append("temperature coefficients")
+  if _uses_simulators(root):
+    features.append("Simulators")
+  return features
+
+
 def _is_format_33_comment(child):
   return child.tag is ET.Comment and (child.text or "").strip().startswith(FORMAT_33_COMMENT_PREFIX)
 
 
 def stamp_format_33_comment(root):
-  """Insert, keep or remove the comment that says the file has thermal-only layers and which reader version
-     they need, as stamp_format_32_comment() does for the 3.2 features."""
+  """Insert, keep or remove the comment that names the schemaVersion "3.3" features this file uses and the
+     reader version they need, as stamp_format_32_comment() does for the 3.2 features."""
   for child in list(root):
     if _is_format_33_comment(child):
       root.remove(child)
-  if not _uses_thermal_layers(root):
+  features = format_33_features_used(root)
+  if not features:
     return
   insert_index = 0
   for child in root:
@@ -408,7 +435,7 @@ def stamp_format_33_comment(root):
     else:
       break
   root.insert(insert_index, ET.Comment(
-      f" {FORMAT_33_COMMENT_PREFIX} (thermal-only layers) require gds2openEMS util_stackup_reader.py "
+      f" {FORMAT_33_COMMENT_PREFIX} ({', '.join(features)}) require gds2openEMS util_stackup_reader.py "
       f"version {FORMAT_33_MIN_READER_VERSION} or newer "))
 
 
@@ -512,9 +539,9 @@ def required_schema_version(root):
       root (xml.etree.ElementTree.Element): the <Stackup> root element
   Returns:
       string: "2.0", "3.0", "3.1", "3.2" ("3.2": direction-dependent material attributes, Priority,
-      allowed values of Variables) or "3.3" (thermal-only layers)
+      allowed values of Variables) or "3.3" (thermal-only layers, temperature coefficients, Simulators)
   """
-  if _uses_thermal_layers(root):
+  if format_33_features_used(root):
     return "3.3"
   if (_uses_directional_attributes(root) or _uses_priority(root) or _uses_variable_limits(root)
       or _uses_datatype(root)):

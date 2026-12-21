@@ -195,3 +195,16 @@ def test_openems_model_at_a_temperature(tmp_path, monkeypatch, capsys):
 def test_openems_warns_for_a_stackup_of_other_simulators(tmp_path, monkeypatch, capsys):
     build_line(tmp_path, monkeypatch, legacy_with_coefficients(tmp_path, 'Simulators="palace elmer"'))
     assert "made for palace, elmer, not for openems" in capsys.readouterr().out
+
+
+def test_the_stackup_editor_writes_format_3_3_for_coefficients_and_simulators(tmp_path):
+    from stackup_editor import stackup_writer
+    text = STACKUP.format(body_zmax="10.5", poly_k="20").replace('schemaVersion="3.3"', 'schemaVersion="3.1" Simulators="openems"')
+    text = text.replace('<Material Name="Film" Type="Resistor" Rs="25" />',
+                        '<Material Name="Film" Type="Resistor" Rs="25" TC1="-1e-3" TNom="25" TMin="-40" TMax="125" />')
+    root = ET.fromstring(text, parser=stackup_writer._comment_preserving_parser())
+    path = tmp_path / "out.xml"
+    stackup_writer.save_stackup_tree(ET.ElementTree(root), str(path))
+    saved = path.read_text(encoding="utf-8")
+    assert 'schemaVersion="3.3"' in saved
+    assert "(thermal-only layers, temperature coefficients, Simulators) require gds2openEMS" in saved
