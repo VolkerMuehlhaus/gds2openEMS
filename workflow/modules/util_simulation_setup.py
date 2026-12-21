@@ -1254,7 +1254,7 @@ def setupSimulation (excite_portnumbers=None,
         note = util_stackup_reader.simulator_note(metals_list, 'openems')
         if note:
             _print_once(note)
-    # temperature coefficients of conductivity and Rs (stackup format 3.3) at settings['temperature'] (degC);
+    # temperature coefficients of conductivity and Rs (stackup format 4.0) at settings['temperature'] (degC);
     # without it, the values of the stackup are used as they are
     temperature = settings.get('temperature') if settings is not None else None
     if temperature is not None and materials_list is not None:

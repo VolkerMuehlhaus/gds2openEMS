@@ -140,7 +140,7 @@ def default_stackup_dielectric_label(dielectric, material):
     return material_string
 
 
-# the mark of a layer for thermal models only (Type="thermal", stackup format 3.3) in the Stackup Preview
+# the mark of a layer for thermal models only (Type="thermal", stackup format 4.0) in the Stackup Preview
 THERMAL_ONLY_MARK = "thermal only"
 
 

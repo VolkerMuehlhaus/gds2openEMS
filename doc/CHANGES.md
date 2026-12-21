@@ -6,7 +6,7 @@ This is an (incomplete) list of changes and new features.
 
 The main new features of the last months, with the version that brought them:
 
-- **Stackup format 3.3**: layers for thermal models only, left out of openEMS models; temperature coefficients of metals and resistors; the simulators a stackup is made for (0.12.0)
+- **Stackup format 4.0**: layers for thermal models only, left out of openEMS models; temperature coefficients of metals and resistors; the simulators a stackup is made for (0.12.0)
 - **More accurate S-parameters** when all ports are simulated; ports found by their number (0.11.0)
 - **Assemblies of dies**: drawn outlines of dielectrics exact, dies that are not in the layout left out (0.10.0)
 - **Fill factor of merged vias**, stored by gds_prepare_for_EM and setupEM (0.8.2)
@@ -22,7 +22,7 @@ The main new features of the last months, with the version that brought them:
 
 ## 21-Dec-2026 (0.12.0)
 
-**Stackup format 3.3: layers for thermal models only.** A stackup layer with `Type="thermal"` is meant for gds2palace's Elmer thermal models, for example the body of a thin film resistor that takes a heat source, while the same GDS layer is a resistive sheet for EM. openEMS models leave such a layer out, also where shapes are drawn on it. Stackup files of format 3.3 can therefore be used for openEMS too; before, the stackup reader warned that the file was newer than it is. The Stackup Editor offers the type and marks such layers "thermal only" in its preview. See [XML_stackup_format.md](XML_stackup_format.md).
+**Stackup format 4.0: layers for thermal models only.** A stackup layer with `Type="thermal"` is meant for gds2palace's Elmer thermal models, for example the body of a thin film resistor that takes a heat source, while the same GDS layer is a resistive sheet for EM. openEMS models leave such a layer out, also where shapes are drawn on it. Stackup files of format 4.0 can therefore be used for openEMS too; before, the stackup reader warned that the file was newer than it is. The Stackup Editor offers the type and marks such layers "thermal only" in its preview. See [XML_stackup_format.md](XML_stackup_format.md).
 
 **Temperature coefficients of metals and resistors.** A material can give `TC1`, `TC2`, `TNom` and the valid range `TMin`..`TMax` (°C) for its conductivity or sheet resistance, as in a SPICE resistor model. `settings['temperature']` (°C) builds the model at that temperature; without it nothing changes. Outside the valid range, the log shows a warning.
 

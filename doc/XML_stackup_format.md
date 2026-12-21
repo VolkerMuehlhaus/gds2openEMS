@@ -36,10 +36,10 @@ stackup) and [`SG13G2_with_resistors_200um.xml`](../more_examples/resistors_sg13
 
 `schemaVersion` doesn't change how the reader parses a file (no attribute's meaning branches
 on it) — but `read_substrate()` does print a warning if a file declares a `schemaVersion`
-newer than `util_stackup_reader.SUPPORTED_SCHEMA_VERSION` (currently `"3.3"`), since such a
+newer than `util_stackup_reader.SUPPORTED_SCHEMA_VERSION` (currently `"4.0"`), since such a
 file may use attributes this version of the reader doesn't know about yet.
 
-`<Stackup Simulators="palace elmer openems">` (`schemaVersion="3.3"`) names the simulators a stackup is made for.
+`<Stackup Simulators="palace elmer openems">` (`schemaVersion="4.0"`) names the simulators a stackup is made for.
 If it doesn't name `openems`, `setupSimulation()` prints a warning and builds the model anyway.
 
 ## `<Materials>`
@@ -60,7 +60,7 @@ elements later in the file.
 | `DielectricLossTangent`     | no       | `0`     | Loss tangent. |
 | `Conductivity`               | no       | `0`     | Conductivity in S/m. Used for `Conductor`/`Semiconductor` materials. |
 | `Rs`                        | no       | `0`     | Sheet resistance in Ω/square. Used for `Resistor` materials (paired with a zero-thickness `Type="sheet"` layer). |
-| `TC1`, `TC2`, `TNom`, `TMin`, `TMax` | no | — | Temperature coefficients of `Conductivity` or `Rs` (1/K, 1/K²) with the temperature of the given value and the valid range in °C, as in SPICE (`schemaVersion="3.3"`, stackup reader 1.12.0). `settings['temperature']` (°C) builds the model at that temperature, with a warning outside `TMin`..`TMax`; without it the values are used as they are. See "Temperature coefficients" in gds2palace's `XML_stackup_format.md`. |
+| `TC1`, `TC2`, `TNom`, `TMin`, `TMax` | no | — | Temperature coefficients of `Conductivity` or `Rs` (1/K, 1/K²) with the temperature of the given value and the valid range in °C, as in SPICE (`schemaVersion="4.0"`, stackup reader 1.12.0). `settings['temperature']` (°C) builds the model at that temperature, with a warning outside `TMin`..`TMax`; without it the values are used as they are. See "Temperature coefficients" in gds2palace's `XML_stackup_format.md`. |
 | `Density`                   | no       | `1`     | Mass density, used by thermal simulation setup. |
 | `ThermalConductivity`        | no       | `0`     | Constant thermal conductivity, used by thermal simulation setup. |
 | `ThermalConductivityTable`   | no       | —       | Name of a `<Table>` (see [Tables](#tables-thermal-conductivity) below) to use instead of a constant value, for temperature-dependent conductivity. |
@@ -204,7 +204,7 @@ Layer `Type` meanings:
   stack in `<Dielectrics>`.
 - **`sheet`** — zero-thickness layer (`Zmin == Zmax`), typically paired with a `Resistor`
   material for sheet-resistance elements.
-- **`thermal`** — a layer for thermal models only (`schemaVersion="3.3"`, stackup reader 1.12.0), for example a
+- **`thermal`** — a layer for thermal models only (`schemaVersion="4.0"`, stackup reader 1.12.0), for example a
   thin film resistor's body that takes a heat source in gds2palace's Elmer thermal models, while the same GDS layer is
   a resistive sheet for EM. openEMS models always leave it out: `read_substrate()` doesn't return it in `metals_list`,
   so it is neither read from the GDSII file nor built, also where shapes are drawn. The Stackup Editor shows it. It

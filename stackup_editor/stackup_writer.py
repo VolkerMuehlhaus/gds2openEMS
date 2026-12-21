@@ -48,7 +48,7 @@ import xml.etree.ElementTree as ET
 from gds2openEMS import stackup_reader
 
 VALID_MATERIAL_TYPES = ("Conductor", "Dielectric", "Semiconductor", "Resistor")
-# "thermal": a layer for thermal models only, left out of EM models (schemaVersion "3.3")
+# "thermal": a layer for thermal models only, left out of EM models (schemaVersion "4.0")
 VALID_LAYER_TYPES = ("conductor", "via", "dielectric", "sheet", "thermal")
 VALID_DERIVED_OPERATIONS = ("AND", "OR", "XOR", "NOT", "SIZE")
 
@@ -379,10 +379,10 @@ def stamp_format_32_comment(root):
       f"version {FORMAT_32_MIN_READER_VERSION} or newer "))
 
 
-# The stamp of a file that needs schemaVersion "3.3": thermal-only layers (<Layer Type="thermal">), temperature
+# The stamp of a file that needs schemaVersion "4.0": thermal-only layers (<Layer Type="thermal">), temperature
 # coefficients (TC1/TC2/TNom/TMin/TMax on <Material>), Simulators on <Stackup>.
-FORMAT_33_COMMENT_PREFIX = "Stackup format 3.3 features used"
-FORMAT_33_MIN_READER_VERSION = "1.12.0"   # the reader that introduced schemaVersion "3.3"
+FORMAT_40_COMMENT_PREFIX = "Stackup format 4.0 features used"
+FORMAT_40_MIN_READER_VERSION = "1.12.0"   # the reader that introduced schemaVersion "4.0"
 
 
 def _uses_thermal_layers(root):
@@ -403,8 +403,8 @@ def _uses_simulators(root):
   return (root.get("Simulators") or "").strip() != ""
 
 
-def format_33_features_used(root):
-  """The schemaVersion "3.3" features this stackup uses, as short names for the stamp comment."""
+def format_40_features_used(root):
+  """The schemaVersion "4.0" features this stackup uses, as short names for the stamp comment."""
   features = []
   if _uses_thermal_layers(root):
     features.append("thermal-only layers")
@@ -415,17 +415,17 @@ def format_33_features_used(root):
   return features
 
 
-def _is_format_33_comment(child):
-  return child.tag is ET.Comment and (child.text or "").strip().startswith(FORMAT_33_COMMENT_PREFIX)
+def _is_format_40_comment(child):
+  return child.tag is ET.Comment and (child.text or "").strip().startswith(FORMAT_40_COMMENT_PREFIX)
 
 
-def stamp_format_33_comment(root):
-  """Insert, keep or remove the comment that names the schemaVersion "3.3" features this file uses and the
+def stamp_format_40_comment(root):
+  """Insert, keep or remove the comment that names the schemaVersion "4.0" features this file uses and the
      reader version they need, as stamp_format_32_comment() does for the 3.2 features."""
   for child in list(root):
-    if _is_format_33_comment(child):
+    if _is_format_40_comment(child):
       root.remove(child)
-  features = format_33_features_used(root)
+  features = format_40_features_used(root)
   if not features:
     return
   insert_index = 0
@@ -435,8 +435,8 @@ def stamp_format_33_comment(root):
     else:
       break
   root.insert(insert_index, ET.Comment(
-      f" {FORMAT_33_COMMENT_PREFIX} ({', '.join(features)}) require gds2openEMS util_stackup_reader.py "
-      f"version {FORMAT_33_MIN_READER_VERSION} or newer "))
+      f" {FORMAT_40_COMMENT_PREFIX} ({', '.join(features)}) require gds2openEMS util_stackup_reader.py "
+      f"version {FORMAT_40_MIN_READER_VERSION} or newer "))
 
 
 def directional_attribute_names():
@@ -539,10 +539,10 @@ def required_schema_version(root):
       root (xml.etree.ElementTree.Element): the <Stackup> root element
   Returns:
       string: "2.0", "3.0", "3.1", "3.2" ("3.2": direction-dependent material attributes, Priority,
-      allowed values of Variables) or "3.3" (thermal-only layers, temperature coefficients, Simulators)
+      allowed values of Variables) or "4.0" (thermal-only layers, temperature coefficients, Simulators)
   """
-  if format_33_features_used(root):
-    return "3.3"
+  if format_40_features_used(root):
+    return "4.0"
   if (_uses_directional_attributes(root) or _uses_priority(root) or _uses_variable_limits(root)
       or _uses_datatype(root)):
     return "3.2"
@@ -698,12 +698,12 @@ def save_stackup_tree(tree, filename):
     # never lowered: a newer file stays newer. A 3.2 stamp it has is kept in step with the features used
     if has_format_32_comment(root):
       stamp_format_32_comment(root)
-    if any(_is_format_33_comment(child) for child in root):
-      stamp_format_33_comment(root)
-  elif needed == "3.3":
-    root.set("schemaVersion", "3.3")
+    if any(_is_format_40_comment(child) for child in root):
+      stamp_format_40_comment(root)
+  elif needed == "4.0":
+    root.set("schemaVersion", "4.0")
     stamp_format_32_comment(root)
-    stamp_format_33_comment(root)
+    stamp_format_40_comment(root)
   elif needed == "3.2":
     root.set("schemaVersion", "3.2")
     stamp_format_32_comment(root)

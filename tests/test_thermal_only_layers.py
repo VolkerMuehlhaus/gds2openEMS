@@ -1,4 +1,4 @@
-"""Thermal-only layers (stackup reader 1.12.0, schemaVersion 3.3): a <Layer Type="thermal"> is meant for gds2palace's
+"""Thermal-only layers (stackup reader 1.12.0, schemaVersion 4.0): a <Layer Type="thermal"> is meant for gds2palace's
 Elmer thermal models. openEMS models leave it out, also when shapes are drawn on its GDS layer: read_substrate()
 doesn't return it in metals_list. parse_substrate(), which the Stackup Editor uses, keeps it. The reader checks are
 the same as in gds2palace.
@@ -17,7 +17,7 @@ sys.path.insert(0, WORKFLOW)
 from gds2openEMS import util_stackup_reader as stackup_reader  # noqa: E402
 
 STACKUP = '''<?xml version="1.0" encoding="UTF-8"?>
-<Stackup schemaVersion="3.3">
+<Stackup schemaVersion="4.0">
   <Materials>
     <Material Name="Oxide" Type="Dielectric" Permittivity="4.1" ThermalConductivity="1.1" />
     <Material Name="Cu" Type="Conductor" Conductivity="5.8e7" ThermalConductivity="400" />
@@ -61,9 +61,9 @@ def test_the_stackup_editor_still_sees_them(tmp_path):
     assert {m.name for m in metals.without_thermal_layers().metals} == {"FILM", "M_A"}
 
 
-def test_schema_3_3_is_supported(tmp_path, capsys):
+def test_schema_4_0_is_supported(tmp_path, capsys):
     stackup_reader.read_substrate(write_stackup(tmp_path))
-    assert stackup_reader.SUPPORTED_SCHEMA_VERSION == "3.3"
+    assert stackup_reader.SUPPORTED_SCHEMA_VERSION == "4.0"
     assert "newer" not in capsys.readouterr().out
 
 
@@ -115,7 +115,7 @@ def test_openems_model_is_the_same_with_a_thermal_layer_on_metal1(tmp_path, monk
     legacy = os.path.join(WORKFLOW, "..", "XML_stackup", "legacy", "SG13G2_nosub.xml")
     with open(legacy, encoding="utf-8") as f:
         text = f.read()
-    thermal = (text.replace('schemaVersion="2.0"', 'schemaVersion="3.3"')
+    thermal = (text.replace('schemaVersion="2.0"', 'schemaVersion="4.0"')
                .replace('</Materials>', '<Material Name="HeatBody" Type="Conductor" ThermalConductivity="100" />\n'
                                         '    </Materials>')
                .replace('</Layers>', '<Layer Name="HEAT_M1" Type="thermal" Zmin="1.0400" Zmax="3.0000" '
@@ -128,18 +128,18 @@ def test_openems_model_is_the_same_with_a_thermal_layer_on_metal1(tmp_path, monk
     assert build_line(tmp_path / "a", monkeypatch, str(with_thermal)) == build_line(tmp_path / "b", monkeypatch, legacy)
 
 
-def test_the_stackup_editor_offers_the_type_and_writes_format_3_3(tmp_path):
+def test_the_stackup_editor_offers_the_type_and_writes_format_4_0(tmp_path):
     from stackup_editor import stackup_writer
     assert "thermal" in stackup_writer.VALID_LAYER_TYPES
-    root = ET.fromstring(STACKUP.format(body_zmax="10.5", poly_k="20").replace('schemaVersion="3.3"', 'schemaVersion="3.1"'),
+    root = ET.fromstring(STACKUP.format(body_zmax="10.5", poly_k="20").replace('schemaVersion="4.0"', 'schemaVersion="3.1"'),
                          parser=stackup_writer._comment_preserving_parser())
-    assert stackup_writer.required_schema_version(root) == "3.3"
+    assert stackup_writer.required_schema_version(root) == "4.0"
     assert stackup_writer.validate_stackup(root) == []
     path = tmp_path / "out.xml"
     stackup_writer.save_stackup_tree(ET.ElementTree(root), str(path))
     text = path.read_text(encoding="utf-8")
-    assert 'schemaVersion="3.3"' in text
-    assert "Stackup format 3.3 features used (thermal-only layers) require gds2openEMS util_stackup_reader.py " \
+    assert 'schemaVersion="4.0"' in text
+    assert "Stackup format 4.0 features used (thermal-only layers) require gds2openEMS util_stackup_reader.py " \
            "version 1.12.0 or newer" in text
 
 
@@ -165,7 +165,7 @@ def legacy_with_coefficients(tmp_path, simulators=""):
         text = f.read()
     old = 'Conductivity="21640000.0"'
     assert text.count(old) == 1
-    text = (text.replace('schemaVersion="2.0"', f'schemaVersion="3.3" {simulators}')
+    text = (text.replace('schemaVersion="2.0"', f'schemaVersion="4.0" {simulators}')
             .replace(old, old + ' TC1="3.4e-3" TNom="26.85" TMin="-40" TMax="125"'))
     path = tmp_path / "tc.xml"
     path.write_text(text, encoding="utf-8")
@@ -197,14 +197,14 @@ def test_openems_warns_for_a_stackup_of_other_simulators(tmp_path, monkeypatch, 
     assert "made for palace, elmer, not for openems" in capsys.readouterr().out
 
 
-def test_the_stackup_editor_writes_format_3_3_for_coefficients_and_simulators(tmp_path):
+def test_the_stackup_editor_writes_format_4_0_for_coefficients_and_simulators(tmp_path):
     from stackup_editor import stackup_writer
-    text = STACKUP.format(body_zmax="10.5", poly_k="20").replace('schemaVersion="3.3"', 'schemaVersion="3.1" Simulators="openems"')
+    text = STACKUP.format(body_zmax="10.5", poly_k="20").replace('schemaVersion="4.0"', 'schemaVersion="3.1" Simulators="openems"')
     text = text.replace('<Material Name="Film" Type="Resistor" Rs="25" />',
                         '<Material Name="Film" Type="Resistor" Rs="25" TC1="-1e-3" TNom="25" TMin="-40" TMax="125" />')
     root = ET.fromstring(text, parser=stackup_writer._comment_preserving_parser())
     path = tmp_path / "out.xml"
     stackup_writer.save_stackup_tree(ET.ElementTree(root), str(path))
     saved = path.read_text(encoding="utf-8")
-    assert 'schemaVersion="3.3"' in saved
+    assert 'schemaVersion="4.0"' in saved
     assert "(thermal-only layers, temperature coefficients, Simulators) require gds2openEMS" in saved
