@@ -77,3 +77,32 @@ def test_runopenems_stops_before_the_simulation(tmp_path, capsys, monkeypatch):
         simulation_setup.runOpenEMS([[1], [3]], settings)
     assert end.value.code == 1
     assert "The ports must be numbered 1 to 2" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("no_gui", [True, False])
+def test_runopenems_passes_no_gui(tmp_path, monkeypatch, no_gui):
+    """settings['no_gui'] reaches runSimulation(), which then opens no AppCSXCAD window."""
+    module = sys.modules[simulation_setup.__name__]
+    calls = []
+
+    class FakeFDTD:
+        def __init__(self, **options):
+            pass
+
+        def SetGaussExcite(self, *args):
+            pass
+
+        def SetBoundaryCond(self, *args):
+            pass
+
+    monkeypatch.setattr(module, "openEMS", FakeFDTD)
+    monkeypatch.setattr(module, "setupSimulation", lambda *args, **options: None)
+    monkeypatch.setattr(module, "runSimulation", lambda *args, **options: calls.append(options.get("no_gui")))
+    monkeypatch.setattr(utilities, "calculate_Sij", lambda i, j, f, *args: np.zeros(len(f)))
+    monkeypatch.setattr(utilities, "write_snp", lambda *args, **options: None)
+    settings = dict(fstart=0, fstop=1e9, margin=10, energy_limit=-40, refined_cellsize=1, cells_per_wavelength=20,
+                    Boundaries=["PEC"] * 6, simulation_ports=ports(1, 2), materials_list=SimpleNamespace(eps_max=1),
+                    dielectrics_list=None, metals_list=None, allpolygons=None, sim_path=str(tmp_path),
+                    model_basename="line", numfreq=3, no_gui=no_gui)
+    simulation_setup.runOpenEMS([[1], [2]], settings)
+    assert calls == [no_gui, no_gui]
