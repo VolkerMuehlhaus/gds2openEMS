@@ -115,6 +115,13 @@ def test_a_new_table_is_in_celsius(editor):
     assert attrs["TemperatureUnit"] == "C"
 
 
+@pytest.mark.parametrize("unit, attribute", [("K", None), ("C", "C")])
+def test_a_new_table_follows_the_temperature_unit_preference(editor, monkeypatch, unit, attribute):
+    """Opened from setupEM or setupThermal: the window's temperature unit; kelvin is a table without the attribute."""
+    monkeypatch.setattr(editor.MainWindow, "temperature_unit", lambda: unit, raising=False)
+    assert editor._default_table_attrs().get("TemperatureUnit") == attribute
+
+
 @pytest.mark.parametrize("answer", [QMessageBox.Yes,     # converted: the table keeps its meaning
                                     QMessageBox.No])     # the numbers stay, only the unit changes
 def test_changing_the_unit(editor, monkeypatch, answer):

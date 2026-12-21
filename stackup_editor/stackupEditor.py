@@ -2607,13 +2607,23 @@ class StackupEditorWindow(QDialog):
             # Material where "just pick the first material" is a harmless stand-in
         }
 
+    def _new_table_temperature_unit(self):
+        """The unit of a new table: the calling window's temperature unit preference (setupEM, setupThermal),
+        else degC."""
+        preference = getattr(self.MainWindow, "temperature_unit", None)
+        unit = preference() if callable(preference) else None
+        return unit if unit in ("C", "K") else "C"
+
     def _default_table_attrs(self):
-        return {
+        attrs = {
             "Name": _unique_name(self._table_names(), "NewTable"),
-            "TemperatureUnit": "C",
             # Points deliberately left for the user to add - same reasoning as
             # DerivedLayer's Operands above: no sensible default curve to start from
         }
+        # kelvin is what a table without the attribute is in: no attribute, readable by older readers too
+        if self._new_table_temperature_unit() == "C":
+            attrs["TemperatureUnit"] = "C"
+        return attrs
 
     def _table_pre_set_attr(self, element, attr, new_value):
         """pre_set_attr_fn of the Tables editor: a new TemperatureUnit can convert the point temperatures, so the
