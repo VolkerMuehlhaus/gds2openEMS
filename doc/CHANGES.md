@@ -28,7 +28,7 @@ The main new features of the last months, with the version that brought them:
 
 **Simulators of a stackup.** `<Stackup Simulators="palace elmer openems">` names the simulators a stackup is made for. If it doesn't name openEMS, the model is still built, with a warning in the log.
 
-**Stackup Editor: temperature coefficients and simulators.** The Materials tab has a column **Temp. Coeff.** for Conductor and Resistor materials, with a dialog for TC1, TC2, the nominal temperature and the valid range (°C); cells that don't apply to a material's type are grey. Thermal Cond. and Thermal Table are now one column (a number or a table name, … for values per direction), and the headers are on two lines. The File Description tab has checkboxes for the simulators a stackup is made for. Convert to legacy format removes the format 4.0 items.
+**Stackup Editor: temperature coefficients and simulators.** The Materials tab has a column **Temp. Coeff.** for Conductor and Resistor materials, with a dialog for TC1, TC2, the nominal temperature and the valid range (°C); cells that don't apply to a material's type are grey. Thermal Cond. and Thermal Table are now one column (a number or a table name, … for values per direction), and the headers are on two lines. On the Layers tab, Priority now follows Datatype, and its headers are on two lines too. The File Description tab has checkboxes for the simulators a stackup is made for. Convert to legacy format removes the format 4.0 items.
 
 ## 17-21-Dec-2026 (0.11.0, released 21-Dec-2026)
 

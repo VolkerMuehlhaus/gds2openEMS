@@ -158,20 +158,21 @@ DIELECTRIC_COLUMNS = [
     ("Priority", "Priority (optional)", "text"),
 ]
 
+# headers on two lines keep the columns narrow
 LAYER_COLUMNS = [
     ("Name", "Name", "text"),
-    ("Layer", "GDSII Layer #", "text"),
-    ("Datatype", "Datatype (optional)", "text"),
+    ("Layer", "GDSII\nLayer #", "text"),
+    ("Datatype", "Datatype\n(optional)", "text"),
+    ("Priority", "Priority\n(optional)", "text"),
     ("Type", "Type", "layertype"),
     ("Material", "Material", "materialref"),
-    ("Reference", "Reference (optional)", "layerref_or_dielectricref"),
-    ("ReferenceEdge", "Ref. Edge", "referenceedge"),
+    ("Reference", "Reference\n(optional)", "layerref_or_dielectricref"),
+    ("ReferenceEdge", "Ref.\nEdge", "referenceedge"),
     ("Zmin", "Zmin", "text"),
     ("Zmax", "Zmax", "text"),
-    ("Thickness", "Thickness (resulting)", "computed"),
-    ("ResultZmin", "Zmin (resulting)", "computed"),
-    ("ResultZmax", "Zmax (resulting)", "computed"),
-    ("Priority", "Priority (optional)", "text"),
+    ("Thickness", "Thickness\n(resulting)", "computed"),
+    ("ResultZmin", "Zmin\n(resulting)", "computed"),
+    ("ResultZmax", "Zmax\n(resulting)", "computed"),
 ]
 
 def _layer_gray_fn(element, attr):
