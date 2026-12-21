@@ -73,7 +73,7 @@ def test_wrong_thermal_layer_stops(tmp_path, change):
         stackup_reader.read_substrate(write_stackup(tmp_path, **change))
 
 
-def build_line(tmp_path, monkeypatch, stackup_file):
+def build_line(tmp_path, monkeypatch, stackup_file, settings_extra=None, keep_colors=False):
     """The via port line of workflow/run_line_viaport.py, as in test_full_xml.py, with the given stackup; returns
     the ContinuousStructure of the model file as text."""
     pytest.importorskip("openEMS")
@@ -84,6 +84,7 @@ def build_line(tmp_path, monkeypatch, stackup_file):
     settings = {'preview_only': True, 'unit': 1e-6, 'margin': 50, 'fstart': 0, 'fstop': 110e9, 'numfreq': 11,
                 'refined_cellsize': 1, 'cells_per_wavelength': 20, 'energy_limit': -40,
                 'Boundaries': ['PEC', 'PEC', 'PEC', 'PEC', 'PMC', 'MUR']}
+    settings.update(settings_extra or {})
     ports = simulation_setup.all_simulation_ports()
     for n, layer in ((1, 201), (2, 202)):
         ports.add_port(simulation_setup.simulation_port(portnumber=n, voltage=1, port_Z0=50, source_layernum=layer,
@@ -154,3 +155,43 @@ def test_the_stackup_editor_preview_marks_them(tmp_path):
         via_label_suffix_fn=lambda metal, material: "")
     assert engine.THERMAL_ONLY_MARK in [args[2] for method, args in calls if method == "drawText"]
     assert "Only in thermal models" in {e["key"]: e["tooltip"] for e in entries}["HEAT_ONLY"]
+
+
+def legacy_with_coefficients(tmp_path, simulators=""):
+    """SG13G2_nosub.xml with temperature coefficients on Metal1 (TC1 from the IHP process specification, as in
+    gds2palace's more_examples/EM_temperature_coefficient)."""
+    legacy = os.path.join(WORKFLOW, "..", "XML_stackup", "legacy", "SG13G2_nosub.xml")
+    with open(legacy, encoding="utf-8") as f:
+        text = f.read()
+    old = 'Conductivity="21640000.0"'
+    assert text.count(old) == 1
+    text = (text.replace('schemaVersion="2.0"', f'schemaVersion="3.3" {simulators}')
+            .replace(old, old + ' TC1="3.4e-3" TNom="26.85" TMin="-40" TMax="125"'))
+    path = tmp_path / "tc.xml"
+    path.write_text(text, encoding="utf-8")
+    return str(path)
+
+
+def kappa_of(csx_text, material):
+    root = ET.fromstring(csx_text)
+    for element in root.iter("Material"):
+        if element.get("Name") == material:
+            return float(element.find("Property").get("Kappa").split(",")[0])
+    raise AssertionError(material)
+
+
+def test_openems_model_at_a_temperature(tmp_path, monkeypatch, capsys):
+    stackup = legacy_with_coefficients(tmp_path)
+    (tmp_path / "hot").mkdir()
+    (tmp_path / "room").mkdir()
+    hot = build_line(tmp_path / "hot", monkeypatch, stackup, {"temperature": 125})
+    room = build_line(tmp_path / "room", monkeypatch, stackup)
+    assert kappa_of(room, "Metal1") == pytest.approx(21640000.0, rel=1e-6)
+    assert kappa_of(hot, "Metal1") == pytest.approx(21640000.0 / (1 + 3.4e-3 * (125 - 26.85)), rel=1e-6)
+    assert kappa_of(hot, "TopMetal2") == kappa_of(room, "TopMetal2")
+    assert "Temperature 125 degC" in capsys.readouterr().out
+
+
+def test_openems_warns_for_a_stackup_of_other_simulators(tmp_path, monkeypatch, capsys):
+    build_line(tmp_path, monkeypatch, legacy_with_coefficients(tmp_path, 'Simulators="palace elmer"'))
+    assert "made for palace, elmer, not for openems" in capsys.readouterr().out

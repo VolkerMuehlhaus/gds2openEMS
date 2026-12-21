@@ -39,6 +39,9 @@ on it) — but `read_substrate()` does print a warning if a file declares a `sch
 newer than `util_stackup_reader.SUPPORTED_SCHEMA_VERSION` (currently `"3.3"`), since such a
 file may use attributes this version of the reader doesn't know about yet.
 
+`<Stackup Simulators="palace elmer openems">` (`schemaVersion="3.3"`) names the simulators a stackup is made for.
+If it doesn't name `openems`, `setupSimulation()` prints a warning and builds the model anyway.
+
 ## `<Materials>`
 
 One `<Material>` element per material, referenced by name from `<Dielectric>` and `<Layer>`
@@ -57,6 +60,7 @@ elements later in the file.
 | `DielectricLossTangent`     | no       | `0`     | Loss tangent. |
 | `Conductivity`               | no       | `0`     | Conductivity in S/m. Used for `Conductor`/`Semiconductor` materials. |
 | `Rs`                        | no       | `0`     | Sheet resistance in Ω/square. Used for `Resistor` materials (paired with a zero-thickness `Type="sheet"` layer). |
+| `TC1`, `TC2`, `TNom`, `TMin`, `TMax` | no | — | Temperature coefficients of `Conductivity` or `Rs` (1/K, 1/K²) with the temperature of the given value and the valid range in °C, as in SPICE (`schemaVersion="3.3"`, stackup reader 1.12.0). `settings['temperature']` (°C) builds the model at that temperature, with a warning outside `TMin`..`TMax`; without it the values are used as they are. See "Temperature coefficients" in gds2palace's `XML_stackup_format.md`. |
 | `Density`                   | no       | `1`     | Mass density, used by thermal simulation setup. |
 | `ThermalConductivity`        | no       | `0`     | Constant thermal conductivity, used by thermal simulation setup. |
 | `ThermalConductivityTable`   | no       | —       | Name of a `<Table>` (see [Tables](#tables-thermal-conductivity) below) to use instead of a constant value, for temperature-dependent conductivity. |

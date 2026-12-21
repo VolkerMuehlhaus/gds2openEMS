@@ -26,11 +26,13 @@ import socket
 import inspect
 import locale
 import contextlib
+import io
 
 from . import util_utilities as utilities
 from . import util_resonance_estimation as _resonance_estimation   # name differs from the runSimulation() option
 from . import util_meshlines
 from .util_stackup_reader import PEC_MATERIAL_NAME, layer_text
+from . import util_stackup_reader
 
 from CSXCAD import ContinuousStructure
 from CSXCAD import AppCSXCAD_BIN
@@ -1246,6 +1248,24 @@ def setupSimulation (excite_portnumbers=None,
                 print("\n\nERROR: could not load Python module easyMesh, available at https://github.com/MustafaAlchalabi/easyMesh4openEMS")    
                 print("==> settings['easyMesh']=True is ignored until you install that module!\n\n")
                 settings['easyMesh']=False
+
+    # the simulators the stackup names (Simulators="..."): a warning only, the designer chooses the stackup
+    if metals_list is not None:
+        note = util_stackup_reader.simulator_note(metals_list, 'openems')
+        if note:
+            _print_once(note)
+    # temperature coefficients of conductivity and Rs (stackup format 3.3) at settings['temperature'] (degC);
+    # without it, the values of the stackup are used as they are
+    temperature = settings.get('temperature') if settings is not None else None
+    if temperature is not None and materials_list is not None:
+        if not isinstance(temperature, (int, float)) or isinstance(temperature, bool):
+            print(f"ERROR: settings['temperature'] = {temperature!r} must be a number (degC)")
+            exit(1)
+        printed = io.StringIO()
+        with contextlib.redirect_stdout(printed):
+            materials_list = materials_list.at_temperature(temperature)
+        for line in printed.getvalue().splitlines():
+            _print_once(line)
 
     # scale via conductivity by the fill factor of merged via arrays
     if settings is not None:
