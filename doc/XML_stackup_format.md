@@ -336,6 +336,11 @@ The reader sorts the `<Point>`s by `Temperature` (stackup reader 1.10.0 and newe
 order in the file doesn't matter. Two points at the same temperature stop the reader with an
 error.
 
+`<Table TemperatureUnit="C">` gives the point temperatures in °C (`schemaVersion="4.0"`, stackup
+reader 1.12.0); a table without it, or with `TemperatureUnit="K"`, is in kelvin, as all tables were
+before. The reader converts the points to kelvin. openEMS doesn't use the tables; see "Tables" in
+gds2palace's `XML_stackup_format.md`.
+
 ## What `read_substrate()` returns
 
 ```python

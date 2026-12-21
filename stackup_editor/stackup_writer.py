@@ -380,7 +380,7 @@ def stamp_format_32_comment(root):
 
 
 # The stamp of a file that needs schemaVersion "4.0": thermal-only layers (<Layer Type="thermal">), temperature
-# coefficients (TC1/TC2/TNom/TMin/TMax on <Material>), Simulators on <Stackup>.
+# coefficients (TC1/TC2/TNom/TMin/TMax on <Material>), Simulators on <Stackup>, TemperatureUnit on <Table>.
 FORMAT_40_COMMENT_PREFIX = "Stackup format 4.0 features used"
 FORMAT_40_MIN_READER_VERSION = "1.12.0"   # the reader that introduced schemaVersion "4.0"
 
@@ -403,6 +403,16 @@ def _uses_simulators(root):
   return (root.get("Simulators") or "").strip() != ""
 
 
+# TemperatureUnit of a <Table>: C or K (also without the attribute). Kept here, not taken from the reader, so the
+# editor also works with a reader that is older than this format.
+TABLE_TEMPERATURE_UNITS = ("C", "K")
+
+
+def _uses_table_temperature_unit(root):
+  """True if any <Table> states the unit of its temperatures (without it, kelvin)."""
+  return any((el.get("TemperatureUnit") or "").strip() != "" for el in root.iter("Table"))
+
+
 def format_40_features_used(root):
   """The schemaVersion "4.0" features this stackup uses, as short names for the stamp comment."""
   features = []
@@ -412,6 +422,8 @@ def format_40_features_used(root):
     features.append("temperature coefficients")
   if _uses_simulators(root):
     features.append("Simulators")
+  if _uses_table_temperature_unit(root):
+    features.append("table temperatures in degC")
   return features
 
 
@@ -616,10 +628,9 @@ def _sort_table_points_by_temperature(root):
      its own, so an out-of-order file can produce a physically wrong piecewise-linear
      lookup curve for any downstream tool that relies on file order.
 
-     parse_substrate() builds a thermal_tables_list internally but does not return it, so
-     this builds the smaller building block directly: one shared variables_list, then
-     stackup_reader.thermal_table(table_el, variables) per <Table> to get each Point's
-     resolved Temperature, in the same order as findall("Point").
+     Each Point's Temperature is resolved on its own (with one shared variables_list):
+     stackup_reader.thermal_table(...).points is sorted already, so it can't be paired with
+     the Points in file order.
 
      Silently leaves order untouched if Temperature can't be fully resolved right now -
      same "don't block save over a sort" reasoning as _sort_layers_by_resulting_zmin(); in
@@ -649,12 +660,10 @@ def _sort_table_points_by_temperature(root):
     if len(point_elements) < 2:
       continue
     try:
-      resolved = stackup_reader.thermal_table(table_el, variables)
+      temperature_by_id = {id(el): float(stackup_reader.resolve_attr(el, "Temperature", None, variables))
+                           for el in point_elements}
     except (Exception, SystemExit):
       continue
-    if len(resolved.points) != len(point_elements):
-      continue  # defensive - should never happen for a well-formed Table
-    temperature_by_id = {id(el): t for el, (t, _k) in zip(point_elements, resolved.points)}
     sorted_points = sorted(point_elements, key=lambda el: temperature_by_id[id(el)])
 
     children = list(table_el)
@@ -1258,6 +1267,10 @@ def validate_stackup(root):
         errors.append(f"Duplicate table Name '{name}'")
       else:
         table_names.append(name)
+
+      unit = el.get("TemperatureUnit")
+      if unit is not None and unit.strip().upper() not in TABLE_TEMPERATURE_UNITS:
+        errors.append(f"Table '{label}' has invalid TemperatureUnit='{unit}' (C for degC, or K)")
 
       seen_temperatures = []  # concrete float literals only - expressions aren't evaluated here
       for point_el in el.findall("Point"):

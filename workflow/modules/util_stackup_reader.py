@@ -90,6 +90,8 @@
 #              Also schema "4.0": temperature coefficients TC1/TC2 with TNom/TMin/TMax (degC) on Conductor and
 #              Resistor materials (stackup_material.sigma_at()/Rs_at(), stackup_materials_list.at_temperature());
 #              Simulators="palace elmer openems" on <Stackup> (metals_list.simulators, simulator_note()).
+#              TemperatureUnit="C" or "K" on <Table> (schema "4.0"): the unit of its <Point Temperature>; without
+#              it kelvin, as before. thermal_table.points are always in kelvin.
 
 __version__ = "1.12.0"
 
@@ -174,7 +176,7 @@ KNOWN_ATTRIBUTES = {
     "Material": ("Name", "Type", "Permittivity", "DielectricLossTangent", "Conductivity", "Rs", "Density", "Color",
                  "ThermalConductivity", "ThermalConductivityTable", "TC1", "TC2", "TNom", "TMin", "TMax"),
     "Tables": (),
-    "Table": ("Name",),
+    "Table": ("Name", "TemperatureUnit"),
     "Point": ("Temperature", "Value"),
     "ELayers": ("LengthUnit",),
     "Dielectrics": (),
@@ -2278,22 +2280,38 @@ class derived_layers_list:
 
 # ----------- thermal tables -----------------
 
+# TemperatureUnit of a <Table> (schemaVersion 4.0) -> offset to kelvin. Without TemperatureUnit, kelvin: tables
+# written before the attribute existed keep their meaning.
+TABLE_TEMPERATURE_UNITS = {"K": 0.0, "C": 273.15}
+
+
 class thermal_table:
+    """A <Table> of thermal conductivity over temperature. points: (temperature in kelvin, value), ascending;
+       temperature_unit: the unit of the file's <Point Temperature>, "K" or "C"."""
     def __init__(self, xml_data, variables=None):
         if variables is None:
             variables = variables_list()
         self.name = resolve_attr(xml_data, "Name", None, variables)
         self.points = []
 
+        unit = (xml_data.get("TemperatureUnit") or "K").strip().upper()
+        if unit not in TABLE_TEMPERATURE_UNITS:
+            print(f'ERROR: <Table Name="{self.name}" TemperatureUnit="{xml_data.get("TemperatureUnit")}">: '
+                  f'use "C" (degC) or "K" (kelvin, also without TemperatureUnit)')
+            exit(1)
+        self.temperature_unit = unit
+        offset = TABLE_TEMPERATURE_UNITS[unit]
+
+        file_temperatures = []
         for point in xml_data.iter("Point"):
             T = float(resolve_attr(point, "Temperature", None, variables))
             k = float(resolve_attr(point, "Value", None, variables))
-            self.points.append((T, k))
+            file_temperatures.append(T)
+            self.points.append((T + offset, k))
 
         # a table is interpolated between neighbouring points, so they must be in ascending temperature
         self.points.sort(key=lambda p: p[0])
-        temperatures = [T for T, _ in self.points]
-        repeated = sorted({T for T in temperatures if temperatures.count(T) > 1})
+        repeated = sorted({T for T in file_temperatures if file_temperatures.count(T) > 1})
         if repeated:
             print('ERROR: <Table Name="', self.name, '"> has more than one <Point> at Temperature ', repeated)
             exit(1)

@@ -104,7 +104,7 @@ MAX_RECENT_FILES = 10
 # Column specs: (attribute, header label, kind)
 # kind in {"text", "computed", "materialtype", "layertype", "materialref",
 #          "operationtype", "operands", "color", "variabletype", "referenceedge",
-#          "dielectricref", "layerref_or_dielectricref", "tableref"}
+#          "dielectricref", "layerref_or_dielectricref", "tableref", "temperatureunit"}
 # ------------------------------------------------------------------
 
 # sentinel shown in the Type combo for "no Type set" (inferred from Value, the XML's own
@@ -185,13 +185,27 @@ PRIORITY_TOOLTIP = ("Where volumes overlap, the higher Priority keeps the overla
 
 TABLE_COLUMNS = [
     ("Name", "Table name", "text"),
+    ("TemperatureUnit", "Temperature unit", "temperatureunit"),
     ("PointCount", "Number of data points", "computed"),
 ]
 
 POINT_COLUMNS = [
-    ("Temperature", "Temperature (K)", "text"),
+    ("Temperature", "Temperature (K)", "text"),     # the unit follows the selected table, see point_temperature_header()
     ("Value", "Value", "text"),
 ]
+
+# TemperatureUnit of a <Table> (stackup format 4.0) as shown in the editor; without the attribute, kelvin
+TEMPERATURE_UNIT_CHOICES = ["\u00b0C", "K"]
+
+
+def table_temperature_unit(table_element):
+    """"C" or "K": the unit of a <Table>'s point temperatures (kelvin without TemperatureUnit)."""
+    return "C" if (table_element.get("TemperatureUnit") or "").strip().upper() == "C" else "K"
+
+
+def point_temperature_header(table_element):
+    unit = "\u00b0C" if table_element is not None and table_temperature_unit(table_element) == "C" else "K"
+    return f"Temperature ({unit})"
 
 REFERENCE_EDGE_CHOICES = ["Top", "Bottom"]
 
@@ -1449,6 +1463,10 @@ class ElementTableEditor(QWidget):
             elif kind in ("materialtype", "layertype", "operationtype", "referenceedge"):
                 choices = REFERENCE_EDGE_CHOICES if kind == "referenceedge" else self.type_choices
                 self._make_combo_cell(row, col, element, attr, value, choices, editable=False)
+            elif kind == "temperatureunit":
+                shown = "\u00b0C" if (value or "").strip().upper() == "C" else "K"
+                self._make_combo_cell(row, col, element, attr, shown, TEMPERATURE_UNIT_CHOICES, editable=False,
+                                       value_out_fn=lambda text: "C" if text == "\u00b0C" else "")
             elif kind == "variabletype":
                 self._make_combo_cell(row, col, element, attr, value or VARIABLE_TYPE_AUTO_LABEL,
                                        self.type_choices, editable=False,
@@ -2100,6 +2118,9 @@ class StackupEditorWindow(QDialog):
             default_attrs_fn=self._default_table_attrs,
             on_changed=self._on_tables_changed,
             compute_fn=_compute_table_point_counts,
+            pre_set_attr_fn=self._table_pre_set_attr,
+            header_tooltips={"TemperatureUnit": "The unit of this table's point temperatures. Tables from older "
+                                                "files, without a unit, are in K."},
             variable_names_fn=self._variable_names,
             invalid_fn=self._is_invalid_field,
         )
@@ -2130,7 +2151,8 @@ class StackupEditorWindow(QDialog):
         tables_hint = QLabel(
             "Named temperature/thermal-conductivity lookup tables, used by typing a table's "
             "name into a Material's \"Thermal Cond.\" cell. Select a table below to view/edit its "
-            "points. Points are sorted by Temperature automatically when the file is saved.")
+            "points. Each table has its own temperature unit, \u00b0C or K. Points are sorted by "
+            "Temperature automatically when the file is saved.")
         tables_hint.setWordWrap(True)
         tables_layout.addWidget(tables_hint)
         tables_layout.addWidget(QLabel("Tables:"))
@@ -2587,9 +2609,41 @@ class StackupEditorWindow(QDialog):
     def _default_table_attrs(self):
         return {
             "Name": _unique_name(self._table_names(), "NewTable"),
+            "TemperatureUnit": "C",
             # Points deliberately left for the user to add - same reasoning as
             # DerivedLayer's Operands above: no sensible default curve to start from
         }
+
+    def _table_pre_set_attr(self, element, attr, new_value):
+        """pre_set_attr_fn of the Tables editor: a new TemperatureUnit can convert the point temperatures, so the
+           table keeps its meaning, or keep the numbers (for a table typed in the wrong unit)."""
+        if attr != "TemperatureUnit":
+            return False
+        old_unit = table_temperature_unit(element)
+        new_unit = "C" if new_value.strip().upper() == "C" else "K"
+        if new_unit == old_unit:
+            return False
+        numeric = [p for p in element.findall("Point") if stackup_writer._is_float(p.get("Temperature", ""))]
+        if numeric:
+            names = {"C": "\u00b0C", "K": "K"}
+            expressions = len(element.findall("Point")) - len(numeric)
+            text = (f"Convert the temperatures of the {len(numeric)} points from {names[old_unit]} to "
+                    f"{names[new_unit]}, so the table keeps its meaning (e.g. 298.15 K = 25 \u00b0C)?\n\n"
+                    f"No: keep the numbers, only the unit changes.")
+            if expressions:
+                text += ("\n\nA point with an \"=\" expression is not converted." if expressions == 1 else
+                         f"\n\n{expressions} points with an \"=\" expression are not converted.")
+            reply = QMessageBox.question(self, "Temperature unit", text, QMessageBox.Yes | QMessageBox.No,
+                                         QMessageBox.Yes)
+            if reply == QMessageBox.Yes:
+                offset = 273.15 if new_unit == "C" else -273.15
+                for point in numeric:
+                    point.set("Temperature", f'{round(float(point.get("Temperature")) - offset, 9):.12g}')
+        if new_unit == "C":
+            element.set("TemperatureUnit", "C")
+        else:
+            element.attrib.pop("TemperatureUnit", None)
+        return True
 
     def _default_point_attrs(self):
         # avoid colliding with the currently-shown table's existing Temperatures - a
@@ -2601,7 +2655,8 @@ class StackupEditorWindow(QDialog):
                 existing.append(float(el.get("Temperature")))
             except (TypeError, ValueError):
                 pass
-        next_temperature = max(existing) + 10 if existing else 25
+        first = 25 if self.points_editor.root is None or table_temperature_unit(self.points_editor.root) == "C" else 300
+        next_temperature = max(existing) + 10 if existing else first
         return {"Temperature": f"{next_temperature:g}", "Value": "0"}
 
     def _next_free_target_layer(self):
@@ -3908,6 +3963,9 @@ class StackupEditorWindow(QDialog):
         row_elements = self.tables_editor.row_elements
         table_el = row_elements[row] if 0 <= row < len(row_elements) else None
         self.points_editor.set_root(table_el)
+        header = self.points_editor.table.horizontalHeaderItem(0)
+        if header is not None:
+            header.setText(point_temperature_header(table_el))
 
     def _resync_tables_editor_point_counts(self):
         """Refreshes the master Tables editor's Points (count) column after a Point is
