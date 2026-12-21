@@ -48,7 +48,8 @@ import xml.etree.ElementTree as ET
 from gds2openEMS import stackup_reader
 
 VALID_MATERIAL_TYPES = ("Conductor", "Dielectric", "Semiconductor", "Resistor")
-VALID_LAYER_TYPES = ("conductor", "via", "dielectric", "sheet")
+# "thermal": a layer for thermal models only, left out of EM models (schemaVersion "3.3")
+VALID_LAYER_TYPES = ("conductor", "via", "dielectric", "sheet", "thermal")
 VALID_DERIVED_OPERATIONS = ("AND", "OR", "XOR", "NOT", "SIZE")
 
 # Attribute order to enforce on save for a <Layer>/<Dielectric> that has Reference set,
@@ -378,6 +379,39 @@ def stamp_format_32_comment(root):
       f"version {FORMAT_32_MIN_READER_VERSION} or newer "))
 
 
+# The stamp of a file that needs schemaVersion "3.3": thermal-only layers (<Layer Type="thermal">).
+FORMAT_33_COMMENT_PREFIX = "Stackup format 3.3 features used"
+FORMAT_33_MIN_READER_VERSION = "1.12.0"   # the reader that introduced schemaVersion "3.3"
+
+
+def _uses_thermal_layers(root):
+  """True if any Layer has Type="thermal" (a layer for thermal models only)."""
+  return any((el.get("Type") or "").strip().lower() == "thermal" for el in root.iter("Layer"))
+
+
+def _is_format_33_comment(child):
+  return child.tag is ET.Comment and (child.text or "").strip().startswith(FORMAT_33_COMMENT_PREFIX)
+
+
+def stamp_format_33_comment(root):
+  """Insert, keep or remove the comment that says the file has thermal-only layers and which reader version
+     they need, as stamp_format_32_comment() does for the 3.2 features."""
+  for child in list(root):
+    if _is_format_33_comment(child):
+      root.remove(child)
+  if not _uses_thermal_layers(root):
+    return
+  insert_index = 0
+  for child in root:
+    if child.tag is ET.Comment:
+      insert_index += 1
+    else:
+      break
+  root.insert(insert_index, ET.Comment(
+      f" {FORMAT_33_COMMENT_PREFIX} (thermal-only layers) require gds2openEMS util_stackup_reader.py "
+      f"version {FORMAT_33_MIN_READER_VERSION} or newer "))
+
+
 def directional_attribute_names():
   """Every direction-dependent Material attribute the reader supports, e.g. "ThermalConductivity.z"."""
   return [f"{base}.{suffix}" for base in stackup_reader.DIRECTIONAL_MATERIAL_ATTRIBUTES
@@ -477,9 +511,11 @@ def required_schema_version(root):
   Args:
       root (xml.etree.ElementTree.Element): the <Stackup> root element
   Returns:
-      string: "2.0", "3.0", "3.1" or "3.2" ("3.2": direction-dependent material attributes, Priority,
-      allowed values of Variables)
+      string: "2.0", "3.0", "3.1", "3.2" ("3.2": direction-dependent material attributes, Priority,
+      allowed values of Variables) or "3.3" (thermal-only layers)
   """
+  if _uses_thermal_layers(root):
+    return "3.3"
   if (_uses_directional_attributes(root) or _uses_priority(root) or _uses_variable_limits(root)
       or _uses_datatype(root)):
     return "3.2"
@@ -635,6 +671,12 @@ def save_stackup_tree(tree, filename):
     # never lowered: a newer file stays newer. A 3.2 stamp it has is kept in step with the features used
     if has_format_32_comment(root):
       stamp_format_32_comment(root)
+    if any(_is_format_33_comment(child) for child in root):
+      stamp_format_33_comment(root)
+  elif needed == "3.3":
+    root.set("schemaVersion", "3.3")
+    stamp_format_32_comment(root)
+    stamp_format_33_comment(root)
   elif needed == "3.2":
     root.set("schemaVersion", "3.2")
     stamp_format_32_comment(root)
@@ -1396,8 +1438,8 @@ def validate_stackup(root):
       if not material:
         errors.append(f"Layer '{label}' is missing required attribute 'Material'")
       elif material.upper() == stackup_reader.PEC_MATERIAL_NAME.upper():
-        if ltype and ltype.lower() not in ("conductor", "via", "sheet"):
-          errors.append(f"Layer '{label}' uses reserved Material 'PEC', which is only valid on conductor/via/sheet layers, not '{ltype}'")
+        if ltype and ltype.lower() not in ("conductor", "via", "sheet", "thermal"):
+          errors.append(f"Layer '{label}' uses reserved Material 'PEC', which is only valid on conductor/via/sheet/thermal layers, not '{ltype}'")
         # else: valid, no <Materials> entry required
       elif material.upper() == "AIR":
         pass  # built-in default material, no <Materials> entry required

@@ -125,3 +125,32 @@ def test_openems_model_is_the_same_with_a_thermal_layer_on_metal1(tmp_path, monk
     (tmp_path / "a").mkdir()
     (tmp_path / "b").mkdir()
     assert build_line(tmp_path / "a", monkeypatch, str(with_thermal)) == build_line(tmp_path / "b", monkeypatch, legacy)
+
+
+def test_the_stackup_editor_offers_the_type_and_writes_format_3_3(tmp_path):
+    from stackup_editor import stackup_writer
+    assert "thermal" in stackup_writer.VALID_LAYER_TYPES
+    root = ET.fromstring(STACKUP.format(body_zmax="10.5", poly_k="20").replace('schemaVersion="3.3"', 'schemaVersion="3.1"'),
+                         parser=stackup_writer._comment_preserving_parser())
+    assert stackup_writer.required_schema_version(root) == "3.3"
+    assert stackup_writer.validate_stackup(root) == []
+    path = tmp_path / "out.xml"
+    stackup_writer.save_stackup_tree(ET.ElementTree(root), str(path))
+    text = path.read_text(encoding="utf-8")
+    assert 'schemaVersion="3.3"' in text
+    assert "Stackup format 3.3 features used (thermal-only layers) require gds2openEMS util_stackup_reader.py " \
+           "version 1.12.0 or newer" in text
+
+
+def test_the_stackup_editor_preview_marks_them(tmp_path):
+    pytest.importorskip("PySide6")
+    from stackup_editor import editor_common as engine
+    materials, dielectrics, metals = stackup_reader.parse_substrate(ET.parse(write_stackup(tmp_path)).getroot())
+    calls, entries = engine.compute_stackup_layout(
+        materials, dielectrics, metals, 1020, 1290,
+        dielectric_color_fn=lambda m: engine.epsilon_to_color(m.eps, 95),
+        dielectric_label_fn=engine.default_stackup_dielectric_label,
+        metal_label_fn=engine.default_stackup_metal_label,
+        via_label_suffix_fn=lambda metal, material: "")
+    assert engine.THERMAL_ONLY_MARK in [args[2] for method, args in calls if method == "drawText"]
+    assert "Only in thermal models" in {e["key"]: e["tooltip"] for e in entries}["HEAT_ONLY"]

@@ -22,7 +22,7 @@ The main new features of the last months, with the version that brought them:
 
 ## 21-Dec-2026 (0.12.0)
 
-**Stackup format 3.3: layers for thermal models only.** A stackup layer with `Type="thermal"` is meant for gds2palace's Elmer thermal models, for example the body of a thin film resistor that takes a heat source, while the same GDS layer is a resistive sheet for EM. openEMS models leave such a layer out, also where shapes are drawn on it. Stackup files of format 3.3 can therefore be used for openEMS too; before, the stackup reader warned that the file was newer than it is. See [XML_stackup_format.md](XML_stackup_format.md).
+**Stackup format 3.3: layers for thermal models only.** A stackup layer with `Type="thermal"` is meant for gds2palace's Elmer thermal models, for example the body of a thin film resistor that takes a heat source, while the same GDS layer is a resistive sheet for EM. openEMS models leave such a layer out, also where shapes are drawn on it. Stackup files of format 3.3 can therefore be used for openEMS too; before, the stackup reader warned that the file was newer than it is. The Stackup Editor offers the type and marks such layers "thermal only" in its preview. See [XML_stackup_format.md](XML_stackup_format.md).
 
 ## 17-21-Dec-2026 (0.11.0, released 21-Dec-2026)
 
