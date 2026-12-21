@@ -114,9 +114,9 @@ MAX_RECENT_FILES = 10
 VARIABLE_TYPE_AUTO_LABEL = "(auto)"
 VARIABLE_TYPE_CHOICES = [VARIABLE_TYPE_AUTO_LABEL, "number", "string"]
 
-# Simulators="..." on <Stackup> (schemaVersion 4.0): the names the reader knows, with the text of their checkbox
-# on the File Description tab
-SIMULATOR_CHECKBOXES = (("palace", "Palace"), ("elmer", "Elmer"), ("openems", "openEMS"))
+# Simulators="..." on <Stackup> (schemaVersion 4.0): the kinds of simulation the reader knows, with the text of
+# their checkbox on the File Description tab
+SIMULATOR_CHECKBOXES = (("FDTD", "FDTD"), ("FEM_EM", "FEM (EM)"), ("FEM_thermal", "FEM (thermal)"))
 
 VARIABLE_COLUMNS = [
     ("Name", "Name", "text"),
@@ -2174,8 +2174,9 @@ class StackupEditorWindow(QDialog):
         description_layout.addWidget(self.description_edit)
         simulators_row = QHBoxLayout()
         simulators_label = QLabel("Made for simulators:")
-        simulators_tooltip = ("Optional, saved as Simulators=\"...\" on <Stackup>. Setting up an EM model for a "
-                              "simulator that isn't ticked prints a warning. None ticked: the file doesn't say.")
+        simulators_tooltip = ("Optional, saved as Simulators=\"...\" on <Stackup>: FDTD (openEMS), FEM (EM) for "
+                              "Palace and Elmer EM models, FEM (thermal) for thermal models. Setting up a model of a "
+                              "kind that isn't ticked prints a warning. None ticked: the file doesn't say.")
         simulators_label.setToolTip(simulators_tooltip)
         simulators_row.addWidget(simulators_label)
         self.simulator_checkboxes = {}
@@ -3894,7 +3895,7 @@ class StackupEditorWindow(QDialog):
         named = (root.get("Simulators") or "").lower().replace(",", " ").split()
         for name, checkbox in self.simulator_checkboxes.items():
             checkbox.blockSignals(True)
-            checkbox.setChecked(name in named)
+            checkbox.setChecked(name.lower() in named)
             checkbox.blockSignals(False)
 
     def _on_simulators_toggled(self, _checked=False):
@@ -3903,7 +3904,7 @@ class StackupEditorWindow(QDialog):
         root = self.tree.getroot()
         # names this editor has no box for stay in the file
         others = [n for n in (root.get("Simulators") or "").replace(",", " ").split()
-                  if n.lower() not in self.simulator_checkboxes]
+                  if n.lower() not in {name.lower() for name in self.simulator_checkboxes}]
         ticked = [name for name, checkbox in self.simulator_checkboxes.items() if checkbox.isChecked()]
         value = " ".join(ticked + others)
         if value:

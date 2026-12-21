@@ -182,31 +182,32 @@ def test_type_change_to_dielectric_drops_coefficients(editor):
     assert not any(a in material(editor, "Metal1").attrib for a in stackup_writer.TEMPERATURE_COEFFICIENT_ATTRIBUTES)
 
 
-@pytest.mark.parametrize("editor", [("", ' Simulators="palace elmer"')], indirect=True)
+@pytest.mark.parametrize("editor", [("", ' Simulators="FEM_EM fem_thermal"')], indirect=True)
 def test_simulator_checkboxes(editor):
     boxes = editor.simulator_checkboxes
-    assert [boxes[n].isChecked() for n in ("palace", "elmer", "openems")] == [True, True, False]
+    assert [boxes[n].text() for n in ("FDTD", "FEM_EM", "FEM_thermal")] == ["FDTD", "FEM (EM)", "FEM (thermal)"]
+    assert [boxes[n].isChecked() for n in ("FDTD", "FEM_EM", "FEM_thermal")] == [False, True, True]
     root = editor.tree.getroot()
-    boxes["openems"].setChecked(True)
-    assert root.get("Simulators") == "palace elmer openems"
-    boxes["palace"].setChecked(False)
-    boxes["elmer"].setChecked(False)
-    assert root.get("Simulators") == "openems"
-    boxes["openems"].setChecked(False)
+    boxes["FDTD"].setChecked(True)
+    assert root.get("Simulators") == "FDTD FEM_EM FEM_thermal"
+    boxes["FEM_EM"].setChecked(False)
+    boxes["FEM_thermal"].setChecked(False)
+    assert root.get("Simulators") == "FDTD"
+    boxes["FDTD"].setChecked(False)
     assert "Simulators" not in root.attrib
     editor.undo()
-    assert editor.tree.getroot().get("Simulators") == "openems"
-    assert editor.simulator_checkboxes["openems"].isChecked()
+    assert editor.tree.getroot().get("Simulators") == "FDTD"
+    assert editor.simulator_checkboxes["FDTD"].isChecked()
 
 
-@pytest.mark.parametrize("editor", [("", ' Simulators="Palace future_solver"')], indirect=True)
+@pytest.mark.parametrize("editor", [("", ' Simulators="FEM_EM future_kind"')], indirect=True)
 def test_simulator_checkboxes_keep_unknown_names(editor):
-    assert editor.simulator_checkboxes["palace"].isChecked()
-    editor.simulator_checkboxes["openems"].setChecked(True)
-    assert editor.tree.getroot().get("Simulators") == "palace openems future_solver"
+    assert editor.simulator_checkboxes["FEM_EM"].isChecked()
+    editor.simulator_checkboxes["FDTD"].setChecked(True)
+    assert editor.tree.getroot().get("Simulators") == "FDTD FEM_EM future_kind"
 
 
-@pytest.mark.parametrize("editor", [(TC, ' Simulators="palace"')], indirect=True)
+@pytest.mark.parametrize("editor", [(TC, ' Simulators="FEM_EM"')], indirect=True)
 def test_legacy_conversion_removes_format_40_items(editor):
     editor._convert_to_legacy_format()
     root = editor.tree.getroot()

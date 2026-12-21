@@ -39,8 +39,9 @@ on it) — but `read_substrate()` does print a warning if a file declares a `sch
 newer than `util_stackup_reader.SUPPORTED_SCHEMA_VERSION` (currently `"4.0"`), since such a
 file may use attributes this version of the reader doesn't know about yet.
 
-`<Stackup Simulators="palace elmer openems">` (`schemaVersion="4.0"`) names the simulators a stackup is made for.
-If it doesn't name `openems`, `setupSimulation()` prints a warning and builds the model anyway.
+`<Stackup Simulators="FDTD FEM_EM FEM_thermal">` (`schemaVersion="4.0"`) names the kinds of simulation a stackup is
+made for: `FDTD` (openEMS), `FEM_EM` (FEM for EM models: Palace, Elmer) and `FEM_thermal` (FEM for thermal models).
+If it doesn't name `FDTD`, `setupSimulation()` prints a warning and builds the model anyway.
 
 ## `<Materials>`
 

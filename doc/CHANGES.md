@@ -6,7 +6,7 @@ This is an (incomplete) list of changes and new features.
 
 The main new features of the last months, with the version that brought them:
 
-- **Stackup format 4.0**: layers for thermal models only, left out of openEMS models; temperature coefficients of metals and resistors; the simulators a stackup is made for (0.12.0)
+- **Stackup format 4.0**: layers for thermal models only, left out of openEMS models; temperature coefficients of metals and resistors; the kinds of simulation a stackup is made for (0.12.0)
 - **More accurate S-parameters** when all ports are simulated; ports found by their number (0.11.0)
 - **Assemblies of dies**: drawn outlines of dielectrics exact, dies that are not in the layout left out (0.10.0)
 - **Fill factor of merged vias**, stored by gds_prepare_for_EM and setupEM (0.8.2)
@@ -26,11 +26,11 @@ The main new features of the last months, with the version that brought them:
 
 **Temperature coefficients of metals and resistors.** A material can give `TC1`, `TC2`, `TNom` and the valid range `TMin`..`TMax` (°C) for its conductivity or sheet resistance, as in a SPICE resistor model. `settings['temperature']` (°C) builds the model at that temperature; without it nothing changes. Outside the valid range, the log shows a warning.
 
-**Simulators of a stackup.** `<Stackup Simulators="palace elmer openems">` names the simulators a stackup is made for. If it doesn't name openEMS, the model is still built, with a warning in the log.
+**Simulators of a stackup.** `<Stackup Simulators="FDTD FEM_EM FEM_thermal">` names the kinds of simulation a stackup is made for: FDTD (openEMS), FEM for EM models (Palace, Elmer), FEM for thermal models. If it doesn't name FDTD, the model is still built, with a warning in the log.
 
 **Thermal conductivity tables in °C.** `<Table TemperatureUnit="C">` gives the temperatures of a table in °C; a table without it stays in kelvin. openEMS doesn't use the tables; the reader reads them as gds2palace does. The Stackup Editor has a Temperature unit column on its Thermal Tables tab: new tables are in °C, and changing the unit can convert the points. The editor now really sorts the points of a table by temperature when saving.
 
-**Stackup Editor: temperature coefficients and simulators.** The Materials tab has a column **Temp. Coeff.** for Conductor and Resistor materials, with a dialog for TC1, TC2, the nominal temperature and the valid range (°C); cells that don't apply to a material's type are grey. Thermal Cond. and Thermal Table are now one column (a number or a table name, … for values per direction), and the headers are on two lines. On the Layers tab, Priority now follows Datatype, and its headers are on two lines too. The File Description tab has checkboxes for the simulators a stackup is made for. Convert to legacy format removes the format 4.0 items.
+**Stackup Editor: temperature coefficients and simulators.** The Materials tab has a column **Temp. Coeff.** for Conductor and Resistor materials, with a dialog for TC1, TC2, the nominal temperature and the valid range (°C); cells that don't apply to a material's type are grey. Thermal Cond. and Thermal Table are now one column (a number or a table name, … for values per direction), and the headers are on two lines. On the Layers tab, Priority now follows Datatype, and its headers are on two lines too. The File Description tab has checkboxes for the kinds of simulation a stackup is made for: FDTD, FEM (EM), FEM (thermal). Convert to legacy format removes the format 4.0 items.
 
 ## 17-21-Dec-2026 (0.11.0, released 21-Dec-2026)
 

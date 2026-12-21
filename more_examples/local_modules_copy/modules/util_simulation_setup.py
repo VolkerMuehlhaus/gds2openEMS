@@ -1249,9 +1249,10 @@ def setupSimulation (excite_portnumbers=None,
                 print("==> settings['easyMesh']=True is ignored until you install that module!\n\n")
                 settings['easyMesh']=False
 
-    # the simulators the stackup names (Simulators="..."): a warning only, the designer chooses the stackup
+    # the kinds of simulation the stackup names (Simulators="FDTD FEM_EM FEM_thermal"): a warning only, the
+    # designer chooses the stackup
     if metals_list is not None:
-        note = util_stackup_reader.simulator_note(metals_list, 'openems')
+        note = util_stackup_reader.simulator_note(metals_list, 'FDTD')
         if note:
             _print_once(note)
     # temperature coefficients of conductivity and Rs (stackup format 4.0) at settings['temperature'] (degC);

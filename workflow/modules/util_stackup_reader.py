@@ -89,7 +89,8 @@
 #              Same as gds2palace's reader; openEMS models always leave such a layer out.
 #              Also schema "4.0": temperature coefficients TC1/TC2 with TNom/TMin/TMax (degC) on Conductor and
 #              Resistor materials (stackup_material.sigma_at()/Rs_at(), stackup_materials_list.at_temperature());
-#              Simulators="palace elmer openems" on <Stackup> (metals_list.simulators, simulator_note()).
+#              Simulators="FDTD FEM_EM FEM_thermal" on <Stackup>: the kinds of simulation the stackup is
+#              made for (metals_list.simulators, simulator_note()).
 #              TemperatureUnit="C" or "K" on <Table> (schema "4.0"): the unit of its <Point Temperature>; without
 #              it kelvin, as before. thermal_table.points are always in kelvin.
 
@@ -228,37 +229,53 @@ def find_unknown_names (substrate_root):
   return messages
 
 
-# the simulators a stackup can name in <Stackup Simulators="..."> (schemaVersion 4.0). Thermal models are not
-# named: whether a stackup suits them follows from its thermal conductivities.
-KNOWN_SIMULATORS = ("palace", "elmer", "openems")
+# the kinds of simulation a stackup can name in <Stackup Simulators="..."> (schemaVersion 4.0), with the words
+# a message uses for them: FDTD (openEMS), FEM for EM models (Palace, Elmer), FEM for thermal models (Elmer)
+KNOWN_SIMULATORS = {"FDTD": "FDTD", "FEM_EM": "FEM (EM)", "FEM_thermal": "FEM (thermal)"}
+# the kind of simulation of each simulator, for simulator_note()
+SIMULATOR_KINDS = {"openems": "FDTD", "palace": "FEM_EM", "elmer": "FEM_EM", "elmer_thermal": "FEM_thermal"}
+
+
+def _simulator_kind (name):
+  """FDTD, FEM_EM or FEM_thermal for one of these (any case) or a simulator of SIMULATOR_KINDS, else None."""
+  for kind in KNOWN_SIMULATORS:
+    if name.lower() == kind.lower():
+      return kind
+  return SIMULATOR_KINDS.get(name.lower())
 
 
 def read_simulators (substrate_root):
-  """The simulators the stackup is made for, from <Stackup Simulators="palace elmer openems"> (names separated by
-     spaces or commas, any case), or None if it names none. Prints a warning for an unknown name."""
+  """The kinds of simulation the stackup is made for, from <Stackup Simulators="FDTD FEM_EM FEM_thermal"> (separated
+     by spaces or commas, any case), spelled as in KNOWN_SIMULATORS, or None if it names none. Prints a warning for
+     an unknown name and keeps it as written."""
   raw = substrate_root.get("Simulators")
   if raw is None or not raw.strip():
     return None
-  names = [name.lower() for name in raw.replace(",", " ").split()]
-  for name in names:
-    if name not in KNOWN_SIMULATORS:
-      print(f'WARNING: stackup file, <Stackup Simulators="{raw}">: unknown simulator "{name}" (known: '
+  names = []
+  for name in raw.replace(",", " ").split():
+    kind = next((k for k in KNOWN_SIMULATORS if k.lower() == name.lower()), None)
+    if kind is None:
+      print(f'WARNING: stackup file, <Stackup Simulators="{raw}">: unknown kind of simulation "{name}" (known: '
             f'{", ".join(KNOWN_SIMULATORS)})')
+    names.append(kind or name)
   return names
 
 
 def simulator_note (metals_list, simulator):
-  """A warning text if the stackup names the simulators it is made for and the simulator is not one of them,
-     else None. Only a warning: the designer chooses the stackup.
+  """A warning text if the stackup names the kinds of simulation it is made for and the one of this model is not
+     among them, else None. Only a warning: the designer chooses the stackup.
   Args:
       metals_list (metal_layers_list): from read_substrate()
-      simulator (string): "palace", "elmer" or "openems"
+      simulator (string): "FDTD", "FEM_EM" or "FEM_thermal", or a simulator: "openems", "palace", "elmer",
+          "elmer_thermal"
   """
   names = getattr(metals_list, "simulators", None)
-  if not names or simulator.lower() in names:
+  kind = _simulator_kind(simulator)
+  if not names or kind is None or kind in names:
     return None
-  return (f'WARNING: the stackup is made for {", ".join(names)}, not for {simulator}: results may be wrong or the '
-          'model may not mesh')
+  made_for = ", ".join(KNOWN_SIMULATORS.get(name, name) for name in names)
+  return (f'WARNING: the stackup is made for {made_for}, not for {KNOWN_SIMULATORS[kind]} models: results may be '
+          'wrong or the model may not mesh')
 
 
 def check_unknown_names (substrate_root):

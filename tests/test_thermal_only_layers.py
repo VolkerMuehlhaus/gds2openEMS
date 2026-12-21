@@ -193,13 +193,13 @@ def test_openems_model_at_a_temperature(tmp_path, monkeypatch, capsys):
 
 
 def test_openems_warns_for_a_stackup_of_other_simulators(tmp_path, monkeypatch, capsys):
-    build_line(tmp_path, monkeypatch, legacy_with_coefficients(tmp_path, 'Simulators="palace elmer"'))
-    assert "made for palace, elmer, not for openems" in capsys.readouterr().out
+    build_line(tmp_path, monkeypatch, legacy_with_coefficients(tmp_path, 'Simulators="FEM_EM FEM_thermal"'))
+    assert "made for FEM (EM), FEM (thermal), not for FDTD models" in capsys.readouterr().out
 
 
 def test_the_stackup_editor_writes_format_4_0_for_coefficients_and_simulators(tmp_path):
     from stackup_editor import stackup_writer
-    text = STACKUP.format(body_zmax="10.5", poly_k="20").replace('schemaVersion="4.0"', 'schemaVersion="3.1" Simulators="openems"')
+    text = STACKUP.format(body_zmax="10.5", poly_k="20").replace('schemaVersion="4.0"', 'schemaVersion="3.1" Simulators="FDTD"')
     text = text.replace('<Material Name="Film" Type="Resistor" Rs="25" />',
                         '<Material Name="Film" Type="Resistor" Rs="25" TC1="-1e-3" TNom="25" TMin="-40" TMax="125" />')
     root = ET.fromstring(text, parser=stackup_writer._comment_preserving_parser())
