@@ -19,6 +19,10 @@ The main new features of the last months, with the version that brought them:
 - **Stackup XML editor**: `stackupEditor` (October)
 - **Resonance estimation**: stop when the result has converged (0.6.2)
 
+## 22-Dec-2026 (not released yet)
+
+**Fix, de-embedding of in-plane ports in `-x` or `-y`:** `port_information.json` had a negative length and width for these ports, so `scripts/deembed_openEMS.py` added the estimated port inductance instead of taking it out. The S-parameters without de-embedding were right. `deembed_openEMS.py` now also gives the right result for models that were built before: run it again on their Touchstone file.
+
 ## 17-21-Dec-2026 (0.11.0, released 21-Dec-2026)
 
 **Fix, `runOpenEMS()` ignored `settings['no_gui']`:** it opened the AppCSXCAD preview window anyway, and an unattended run waited until the window was closed. Scripts that call `setupSimulation()` and `runSimulation()` themselves were not affected.

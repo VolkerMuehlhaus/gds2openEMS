@@ -54,6 +54,8 @@ def port_deembedding (snp_filename, port_info_available, port_info_data):
             length  = port.get("length", None)
             width   = port.get("width", None)
             if (length is not None) and (width is not None) and (portnum is not None):
+                # models built before 22-Dec-2026 have a negative size for ports in -x and -y
+                length, width = abs(length), abs(width)
                 thickness = 0 # Palace ports are 2D sheets with no thickness
                 L = flat_strip_inductance(length, width, thickness, unit)
                 # store into dict for this port number, just in case the port numbers in the file are in wrong sorting order;
