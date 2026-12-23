@@ -20,6 +20,10 @@ The main new features of the last months, with the version that brought them:
 - **Stackup XML editor**: `stackupEditor` (October)
 - **Resonance estimation**: stop when the result has converged (0.6.2)
 
+## 23-Dec-2026 (not released yet)
+
+**Fix, dual dipole examples: the antenna pattern always belongs to the current model.** After a change of the model, the scripts could show the stored pattern of the earlier run. In your own antenna scripts, add `read_cached=False` to the call of `CalcNF2FF()`.
+
 ## 21-Dec-2026 (0.12.0)
 
 **Stackup format 4.0: layers for thermal models only.** A stackup layer with `Type="thermal"` is meant for gds2palace's Elmer thermal models, for example the body of a thin film resistor that takes a heat source, while the same GDS layer is a resistive sheet for EM. openEMS models leave such a layer out, also where shapes are drawn on it. Stackup files of format 4.0 can therefore be used for openEMS too; before, the stackup reader warned that the file was newer than it is. The Stackup Editor offers the type and marks such layers "thermal only" in its preview. See [XML_stackup_format.md](XML_stackup_format.md).
