@@ -19,6 +19,10 @@ The main new features of the last months, with the version that brought them:
 - **Stackup XML editor**: `stackupEditor` (October)
 - **Resonance estimation**: stop when the result has converged (0.6.2)
 
+## 23-Dec-2026 (not released yet)
+
+**Fix, dual dipole examples: the antenna pattern always belongs to the current model.** After a change of the model, the scripts could show the stored pattern of the earlier run. In your own antenna scripts, add `read_cached=False` to the call of `CalcNF2FF()`.
+
 ## 17-21-Dec-2026 (0.11.0, released 21-Dec-2026)
 
 **Fix, `runOpenEMS()` ignored `settings['no_gui']`:** it opened the AppCSXCAD preview window anyway, and an unattended run waited until the window was closed. Scripts that call `setupSimulation()` and `runSimulation()` themselves were not affected.
