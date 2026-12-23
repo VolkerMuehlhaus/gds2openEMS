@@ -173,7 +173,8 @@ if not settings['preview_only']:
     
     theta = np.arange(-180.0, 180.0, 2.0)
     phi   = [0., 90.]
-    nf2ff_res = nf2ff_box.CalcNF2FF(sub1_data_path, ftarget, theta, phi)
+    # read_cached=False: always from the fields of this run, never the stored pattern of an earlier model
+    nf2ff_res = nf2ff_box.CalcNF2FF(sub1_data_path, ftarget, theta, phi, read_cached=False)
 
     # INPUT POWER values into feed port at evaluation frequency
     # P_acc = accepted power (incoming - reflected)
