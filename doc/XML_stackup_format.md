@@ -36,8 +36,12 @@ stackup) and [`SG13G2_with_resistors_200um.xml`](../more_examples/resistors_sg13
 
 `schemaVersion` doesn't change how the reader parses a file (no attribute's meaning branches
 on it) — but `read_substrate()` does print a warning if a file declares a `schemaVersion`
-newer than `util_stackup_reader.SUPPORTED_SCHEMA_VERSION` (currently `"3.2"`), since such a
+newer than `util_stackup_reader.SUPPORTED_SCHEMA_VERSION` (currently `"4.0"`), since such a
 file may use attributes this version of the reader doesn't know about yet.
+
+`<Stackup Simulators="FDTD FEM_EM FEM_thermal">` (`schemaVersion="4.0"`) names the kinds of simulation a stackup is
+made for: `FDTD` (openEMS), `FEM_EM` (FEM for EM models: Palace, Elmer) and `FEM_thermal` (FEM for thermal models).
+If it doesn't name `FDTD`, `setupSimulation()` prints a warning and builds the model anyway.
 
 ## `<Materials>`
 
@@ -57,6 +61,7 @@ elements later in the file.
 | `DielectricLossTangent`     | no       | `0`     | Loss tangent. |
 | `Conductivity`               | no       | `0`     | Conductivity in S/m. Used for `Conductor`/`Semiconductor` materials. |
 | `Rs`                        | no       | `0`     | Sheet resistance in Ω/square. Used for `Resistor` materials (paired with a zero-thickness `Type="sheet"` layer). |
+| `TC1`, `TC2`, `TNom`, `TMin`, `TMax` | no | — | Temperature coefficients of `Conductivity` or `Rs` (1/K, 1/K²) with the temperature of the given value and the valid range in °C, as in SPICE (`schemaVersion="4.0"`, stackup reader 1.12.0). `settings['temperature']` (°C) builds the model at that temperature, with a warning outside `TMin`..`TMax`; without it the values are used as they are. See "Temperature coefficients" in gds2palace's `XML_stackup_format.md`. |
 | `Density`                   | no       | `1`     | Mass density, used by thermal simulation setup. |
 | `ThermalConductivity`        | no       | `0`     | Constant thermal conductivity, used by thermal simulation setup. |
 | `ThermalConductivityTable`   | no       | —       | Name of a `<Table>` (see [Tables](#tables-thermal-conductivity) below) to use instead of a constant value, for temperature-dependent conductivity. |
@@ -184,10 +189,10 @@ that is itself modeled with negative z). A negative `Offset` shifts the layers d
 | Attribute | Required | Default | Description |
 |-----------|----------|---------|--------------|
 | `Name`    | yes      | —       | Layer name, used for lookups (`getbylayername`) and in port definitions (`from_layername`/`to_layername` etc. elsewhere in the pipeline). Must be unique across `<Layers>`, and must not collide with a `<Dielectric>` name (see `Reference` below). |
-| `Type`    | yes      | —       | `conductor`, `via`, `dielectric`, or `sheet` (see below). |
+| `Type`    | yes      | —       | `conductor`, `via`, `dielectric`, `sheet`, or `thermal` (see below). |
 | `Material`| yes      | —       | References a `<Material>` by name, or the reserved keyword `"PEC"` (see below). |
 | `Zmin`    | yes      | —       | Bottom z-position — absolute, or an offset from `Reference`'s edge if `Reference` is set (see below). |
-| `Zmax`    | yes      | —       | Top z-position, same absolute-vs-offset rule as `Zmin`. Equal to `Zmin` forces `Type` to `sheet` regardless of the stated `Type`; the numbers are compared, so `Zmin="0.4" Zmax="0.40"` is a sheet too (stackup reader 1.10.0 and newer). |
+| `Zmax`    | yes      | —       | Top z-position, same absolute-vs-offset rule as `Zmin`. Equal to `Zmin` forces `Type` to `sheet` regardless of the stated `Type`; the numbers are compared, so `Zmin="0.4" Zmax="0.40"` is a sheet too (stackup reader 1.10.0 and newer). A `thermal` layer is the exception: it stops with an error. |
 | `Layer`   | yes      | —       | GDSII layer number. Also used as the target layer number for a [derived layer](#derivedlayers-boolean-operations-on-layers), in which case its geometry does not need to exist directly in the GDSII file. |
 | `Reference` | no     | —       | Name of another `<Dielectric>` or `<Layer>` to position this layer relative to. When set, `Zmin`/`Zmax` are reinterpreted as offsets from the resolved reference edge instead of absolute z (positive = up). Dielectric and Layer names share one namespace for this lookup, so a name must not exist as both. |
 | `ReferenceEdge` | no | `Top`   | `Top` or `Bottom` (case-insensitive). Only meaningful with `Reference` set. For a `<Dielectric>` target: its top/bottom z. For a `<Layer>` target: its `Zmax`/`Zmin`. |
@@ -200,6 +205,12 @@ Layer `Type` meanings:
   stack in `<Dielectrics>`.
 - **`sheet`** — zero-thickness layer (`Zmin == Zmax`), typically paired with a `Resistor`
   material for sheet-resistance elements.
+- **`thermal`** — a layer for thermal models only (`schemaVersion="4.0"`, stackup reader 1.12.0), for example a
+  thin film resistor's body that takes a heat source in gds2palace's Elmer thermal models, while the same GDS layer is
+  a resistive sheet for EM. openEMS models always leave it out: `read_substrate()` doesn't return it in `metals_list`,
+  so it is neither read from the GDSII file nor built, also where shapes are drawn. The Stackup Editor shows it. It
+  is read and checked like in gds2palace, so both readers accept the same files; see "Thermal-only layers" in
+  gds2palace's `XML_stackup_format.md`.
 
 > **Reserved keyword `Material="PEC"`:** valid on a `conductor`, `via`, or `sheet` layer with no
 > matching `<Material>` entry at all — it bypasses the `<Materials>` list entirely and is
@@ -325,6 +336,11 @@ constant `ThermalConductivity`).
 The reader sorts the `<Point>`s by `Temperature` (stackup reader 1.10.0 and newer), so their
 order in the file doesn't matter. Two points at the same temperature stop the reader with an
 error.
+
+`<Table TemperatureUnit="C">` gives the point temperatures in °C (`schemaVersion="4.0"`, stackup
+reader 1.12.0); a table without it, or with `TemperatureUnit="K"`, is in kelvin, as all tables were
+before. The reader converts the points to kelvin. openEMS doesn't use the tables; see "Tables" in
+gds2palace's `XML_stackup_format.md`.
 
 ## What `read_substrate()` returns
 

@@ -96,7 +96,7 @@ def test_editor_columns(tmp_path):
         layer_col = [a for a, _h, _k in stackupEditor.LAYER_COLUMNS].index("Datatype")
         rows = {el.get("Name"): i for i, el in enumerate(window.layers_editor.row_elements)}
         table = window.layers_editor.table
-        assert table.horizontalHeaderItem(layer_col).text() == "Datatype (optional)"
+        assert table.horizontalHeaderItem(layer_col).text() == "Datatype\n(optional)"
         assert table.item(rows["V1"], layer_col).text() == "44" and table.item(rows["M2"], layer_col).text() == ""
         boundary_col = [a for a, _h, _k in stackupEditor.DIELECTRIC_COLUMNS].index("BoundaryDatatype")
         assert window.dielectrics_editor.table.item(0, boundary_col).text() == "5"

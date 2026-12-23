@@ -140,7 +140,13 @@ def default_stackup_dielectric_label(dielectric, material):
     return material_string
 
 
+# the mark of a layer for thermal models only (Type="thermal", stackup format 4.0) in the Stackup Preview
+THERMAL_ONLY_MARK = "thermal only"
+
+
 def default_stackup_metal_label(metal, material, is_sheet):
+    if getattr(metal, "is_thermal", False):
+        return ""   # no EM value: the drawing marks it THERMAL_ONLY_MARK
     if is_sheet:
         # sheet Rs is given in Ohm (per square) - same mΩ/Ω formatting as below
         if material.Rs < 1:
@@ -225,6 +231,8 @@ def _build_layer_tooltip(metal):
         f"Zmin: {metal.zmin:.4f} µm",
         f"Zmax: {metal.zmax:.4f} µm",
     ]
+    if getattr(metal, "is_thermal", False):
+        lines.insert(2, "Only in thermal models, EM models leave it out")
     if not metal.is_sheet:
         lines.append(f"Thickness: {metal.thickness:.4f} µm")
         if getattr(metal, "priority", 0):
@@ -534,13 +542,16 @@ def compute_stackup_layout(materials_list, dielectrics_list, metals_list, width,
     for dielectric in dielectrics_source:
         for metal in dielectric.metals_inside:
             holders_by_metal.setdefault(id(metal), []).append(dielectric)
+    # only the layers of metals_list are drawn: an EM window leaves out the layers for thermal models only,
+    # which the dielectrics still hold
+    listed_ids = {id(metal) for metal in metals_list.metals}
 
     def planar_metals_shown(dielectric):
         if isinstance(dielectric, _OutsideRow):
             return dielectric.metals
         shown = []
         for metal in dielectric.get_planar_metals_inside():
-            if id(metal) in outside_ids:
+            if id(metal) in outside_ids or id(metal) not in listed_ids:
                 continue
             holders = holders_by_metal.get(id(metal), [dielectric])
             if len(holders) > 1:
@@ -961,6 +972,9 @@ def compute_stackup_layout(materials_list, dielectrics_list, metals_list, width,
                     setBrush(metal_fill_color)
                     drawRect(xmetal, flipy(ymetal), wmetal, -int(height_box))
                     label_string = 'INVALID MATERIAL REFERENCE: ' + metal.material
+                if getattr(metal, "is_thermal", False):
+                    # a layer for thermal models only: marked (an EM window doesn't show it at all)
+                    label_string = THERMAL_ONLY_MARK + (", " + label_string if label_string else "")
 
                 interactive_entries.append({
                     "kind": "layer",

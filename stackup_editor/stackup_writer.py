@@ -48,7 +48,8 @@ import xml.etree.ElementTree as ET
 from gds2openEMS import stackup_reader
 
 VALID_MATERIAL_TYPES = ("Conductor", "Dielectric", "Semiconductor", "Resistor")
-VALID_LAYER_TYPES = ("conductor", "via", "dielectric", "sheet")
+# "thermal": a layer for thermal models only, left out of EM models (schemaVersion "4.0")
+VALID_LAYER_TYPES = ("conductor", "via", "dielectric", "sheet", "thermal")
 VALID_DERIVED_OPERATIONS = ("AND", "OR", "XOR", "NOT", "SIZE")
 
 # Attribute order to enforce on save for a <Layer>/<Dielectric> that has Reference set,
@@ -378,6 +379,78 @@ def stamp_format_32_comment(root):
       f"version {FORMAT_32_MIN_READER_VERSION} or newer "))
 
 
+# The stamp of a file that needs schemaVersion "4.0": thermal-only layers (<Layer Type="thermal">), temperature
+# coefficients (TC1/TC2/TNom/TMin/TMax on <Material>), Simulators on <Stackup>, TemperatureUnit on <Table>.
+FORMAT_40_COMMENT_PREFIX = "Stackup format 4.0 features used"
+FORMAT_40_MIN_READER_VERSION = "1.12.0"   # the reader that introduced schemaVersion "4.0"
+
+
+def _uses_thermal_layers(root):
+  """True if any Layer has Type="thermal" (a layer for thermal models only)."""
+  return any((el.get("Type") or "").strip().lower() == "thermal" for el in root.iter("Layer"))
+
+
+TEMPERATURE_COEFFICIENT_ATTRIBUTES = ("TC1", "TC2", "TNom", "TMin", "TMax")
+
+
+def _uses_temperature_coefficients(root):
+  """True if any Material has a temperature coefficient attribute."""
+  return any(el.get(attr) not in (None, "") for el in root.iter("Material") for attr in TEMPERATURE_COEFFICIENT_ATTRIBUTES)
+
+
+def _uses_simulators(root):
+  """True if the <Stackup> names the simulators it is made for."""
+  return (root.get("Simulators") or "").strip() != ""
+
+
+# TemperatureUnit of a <Table>: C or K (also without the attribute). Kept here, not taken from the reader, so the
+# editor also works with a reader that is older than this format.
+TABLE_TEMPERATURE_UNITS = ("C", "K")
+
+
+def _uses_table_temperature_unit(root):
+  """True if any <Table> states the unit of its temperatures (without it, kelvin)."""
+  return any((el.get("TemperatureUnit") or "").strip() != "" for el in root.iter("Table"))
+
+
+def format_40_features_used(root):
+  """The schemaVersion "4.0" features this stackup uses, as short names for the stamp comment."""
+  features = []
+  if _uses_thermal_layers(root):
+    features.append("thermal-only layers")
+  if _uses_temperature_coefficients(root):
+    features.append("temperature coefficients")
+  if _uses_simulators(root):
+    features.append("Simulators")
+  if _uses_table_temperature_unit(root):
+    features.append("table temperatures in degC")
+  return features
+
+
+def _is_format_40_comment(child):
+  return child.tag is ET.Comment and (child.text or "").strip().startswith(FORMAT_40_COMMENT_PREFIX)
+
+
+def stamp_format_40_comment(root):
+  """Insert, keep or remove the comment that names the schemaVersion "4.0" features this file uses and the
+     reader version they need, as stamp_format_32_comment() does for the 3.2 features."""
+  for child in list(root):
+    if _is_format_40_comment(child):
+      root.remove(child)
+  features = format_40_features_used(root)
+  if not features:
+    return
+  insert_index = 0
+  for child in root:
+    if child.tag is ET.Comment:
+      insert_index += 1
+    else:
+      break
+  root.insert(insert_index, ET.Comment(
+      f" {FORMAT_40_COMMENT_PREFIX} ({', '.join(features)}) require gds2openEMS util_stackup_reader.py "
+      f"version {FORMAT_40_MIN_READER_VERSION} or newer "))
+
+
 def directional_attribute_names():
   """Every direction-dependent Material attribute the reader supports, e.g. "ThermalConductivity.z"."""
   return [f"{base}.{suffix}" for base in stackup_reader.DIRECTIONAL_MATERIAL_ATTRIBUTES
@@ -477,9 +550,11 @@ def required_schema_version(root):
   Args:
       root (xml.etree.ElementTree.Element): the <Stackup> root element
   Returns:
-      string: "2.0", "3.0", "3.1" or "3.2" ("3.2": direction-dependent material attributes, Priority,
-      allowed values of Variables)
+      string: "2.0", "3.0", "3.1", "3.2" ("3.2": direction-dependent material attributes, Priority,
+      allowed values of Variables) or "4.0" (thermal-only layers, temperature coefficients, Simulators)
   """
+  if format_40_features_used(root):
+    return "4.0"
   if (_uses_directional_attributes(root) or _uses_priority(root) or _uses_variable_limits(root)
       or _uses_datatype(root)):
     return "3.2"
@@ -553,10 +628,9 @@ def _sort_table_points_by_temperature(root):
      its own, so an out-of-order file can produce a physically wrong piecewise-linear
      lookup curve for any downstream tool that relies on file order.
 
-     parse_substrate() builds a thermal_tables_list internally but does not return it, so
-     this builds the smaller building block directly: one shared variables_list, then
-     stackup_reader.thermal_table(table_el, variables) per <Table> to get each Point's
-     resolved Temperature, in the same order as findall("Point").
+     Each Point's Temperature is resolved on its own (with one shared variables_list):
+     stackup_reader.thermal_table(...).points is sorted already, so it can't be paired with
+     the Points in file order.
 
      Silently leaves order untouched if Temperature can't be fully resolved right now -
      same "don't block save over a sort" reasoning as _sort_layers_by_resulting_zmin(); in
@@ -586,12 +660,10 @@ def _sort_table_points_by_temperature(root):
     if len(point_elements) < 2:
       continue
     try:
-      resolved = stackup_reader.thermal_table(table_el, variables)
+      temperature_by_id = {id(el): float(stackup_reader.resolve_attr(el, "Temperature", None, variables))
+                           for el in point_elements}
     except (Exception, SystemExit):
       continue
-    if len(resolved.points) != len(point_elements):
-      continue  # defensive - should never happen for a well-formed Table
-    temperature_by_id = {id(el): t for el, (t, _k) in zip(point_elements, resolved.points)}
     sorted_points = sorted(point_elements, key=lambda el: temperature_by_id[id(el)])
 
     children = list(table_el)
@@ -635,6 +707,12 @@ def save_stackup_tree(tree, filename):
     # never lowered: a newer file stays newer. A 3.2 stamp it has is kept in step with the features used
     if has_format_32_comment(root):
       stamp_format_32_comment(root)
+    if any(_is_format_40_comment(child) for child in root):
+      stamp_format_40_comment(root)
+  elif needed == "4.0":
+    root.set("schemaVersion", "4.0")
+    stamp_format_32_comment(root)
+    stamp_format_40_comment(root)
   elif needed == "3.2":
     root.set("schemaVersion", "3.2")
     stamp_format_32_comment(root)
@@ -1059,6 +1137,40 @@ def _int_problem(value, known_variable_names):
   return None
 
 
+def _temperature_coefficient_problems(el, label, known_variable_names):
+  """Problems with a Material's TC1/TC2/TNom/TMin/TMax (schemaVersion 4.0), the same rules as the reader's
+     material.read_temperature_coefficients(). Range checks only where all three temperatures are numbers."""
+  given = {attr: el.get(attr) for attr in TEMPERATURE_COEFFICIENT_ATTRIBUTES if el.get(attr) not in (None, "")}
+  if not given:
+    return []
+  problems = []
+  for attr, value in given.items():
+    problem = _numeric_problem(value, known_variable_names)
+    if problem:
+      problems.append(f"Material '{label}' has invalid {attr}='{value}' ({problem})")
+  if not ({"TC1", "TC2"} & set(given)):
+    problems.append(f"Material '{label}' has {', '.join(given)} without TC1 or TC2")
+    return problems
+  missing = [attr for attr in ("TNom", "TMin", "TMax") if attr not in given]
+  if missing:
+    problems.append(f"Material '{label}': temperature coefficients need TNom, TMin and TMax (degC, the valid range "
+                    f"of the data); missing: {', '.join(missing)}")
+  mtype = (el.get("Type") or "").upper()
+  if mtype and mtype not in ("CONDUCTOR", "RESISTOR"):
+    problems.append(f"Material '{label}': temperature coefficients are supported on Conductor and Resistor "
+                    f"materials only")
+  if not missing and all(_is_float(given[attr]) for attr in ("TNom", "TMin", "TMax")):
+    tnom, tmin, tmax = (float(given[attr]) for attr in ("TNom", "TMin", "TMax"))
+    if not (tmin < tmax and tmin <= tnom <= tmax):
+      problems.append(f"Material '{label}': TMin < TMax is required, with TNom between them")
+    elif all(_is_float(given.get(attr, "0")) for attr in ("TC1", "TC2")):
+      tc1, tc2 = float(given.get("TC1", 0)), float(given.get("TC2", 0))
+      for limit in (tmin, tmax):
+        if 1 + tc1 * (limit - tnom) + tc2 * (limit - tnom) ** 2 <= 0:
+          problems.append(f"Material '{label}': TC1/TC2 give a resistance of 0 or below at {limit:g} degC")
+  return problems
+
+
 def validate_stackup(root):
   """Validate Variables/Tables/Materials/Dielectrics/Layers/DerivedLayers against the rules
      in XML_stackup_format.md.
@@ -1156,6 +1268,10 @@ def validate_stackup(root):
       else:
         table_names.append(name)
 
+      unit = el.get("TemperatureUnit")
+      if unit is not None and unit.strip().upper() not in TABLE_TEMPERATURE_UNITS:
+        errors.append(f"Table '{label}' has invalid TemperatureUnit='{unit}' (C for degC, or K)")
+
       seen_temperatures = []  # concrete float literals only - expressions aren't evaluated here
       for point_el in el.findall("Point"):
         temperature = point_el.get("Temperature")
@@ -1233,6 +1349,8 @@ def validate_stackup(root):
           if el.get(f"ThermalConductivityTable.{suffix}"):
             errors.append(f"Material '{label}' has both ThermalConductivity.{suffix} and "
                           f"ThermalConductivityTable.{suffix} (a constant or a table per direction)")
+
+      errors += _temperature_coefficient_problems(el, label, known_variable_names)
 
   dielectrics_el = get_dielectrics_element(root)
   dielectric_names = []
@@ -1396,8 +1514,8 @@ def validate_stackup(root):
       if not material:
         errors.append(f"Layer '{label}' is missing required attribute 'Material'")
       elif material.upper() == stackup_reader.PEC_MATERIAL_NAME.upper():
-        if ltype and ltype.lower() not in ("conductor", "via", "sheet"):
-          errors.append(f"Layer '{label}' uses reserved Material 'PEC', which is only valid on conductor/via/sheet layers, not '{ltype}'")
+        if ltype and ltype.lower() not in ("conductor", "via", "sheet", "thermal"):
+          errors.append(f"Layer '{label}' uses reserved Material 'PEC', which is only valid on conductor/via/sheet/thermal layers, not '{ltype}'")
         # else: valid, no <Materials> entry required
       elif material.upper() == "AIR":
         pass  # built-in default material, no <Materials> entry required
