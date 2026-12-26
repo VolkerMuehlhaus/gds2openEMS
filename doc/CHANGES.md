@@ -20,15 +20,9 @@ The main new features of the last months, with the version that brought them:
 - **Stackup XML editor**: `stackupEditor` (October)
 - **Resonance estimation**: stop when the result has converged (0.6.2)
 
-## 22-23-Dec-2026 (not released yet)
+## 21-26-Dec-2026 (0.12.0, released 26-Dec-2026)
 
-**Fix, de-embedding of in-plane ports in `-x` or `-y`:** `port_information.json` had a negative length and width for these ports, so `scripts/deembed_openEMS.py` added the estimated port inductance instead of taking it out. The S-parameters without de-embedding were right. `deembed_openEMS.py` now also gives the right result for models that were built before: run it again on their Touchstone file.
-
-**Fix, dual dipole examples: the antenna pattern always belongs to the current model.** After a change of the model, the scripts could show the stored pattern of the earlier run. In your own antenna scripts, add `read_cached=False` to the call of `CalcNF2FF()`.
-
-## 21-Dec-2026 (0.12.0)
-
-**Stackup format 4.0: layers for thermal models only.** A stackup layer with `Type="thermal"` is meant for gds2palace's Elmer thermal models, for example the body of a thin film resistor that takes a heat source, while the same GDS layer is a resistive sheet for EM. openEMS models leave such a layer out, also where shapes are drawn on it. Stackup files of format 4.0 can therefore be used for openEMS too; before, the stackup reader warned that the file was newer than it is. The Stackup Editor offers the type and marks such layers "thermal only" in its preview. See [XML_stackup_format.md](XML_stackup_format.md).
+**Stackup format 4.0: layers for thermal models only.** A stackup layer with `Type="thermal"` is meant for gds2palace's Elmer thermal models, for example the body of a thin film resistor that takes a heat source, while the same GDS layer is a resistive sheet for EM. openEMS models leave such a layer out, also where shapes are drawn on it. Stackup files of format 4.0 can therefore be used for openEMS too; before, the stackup reader warned that the file was newer than it is. The Stackup Editor offers the type and marks such layers "thermal only" in its preview. See [XML_stackup_format.md](https://github.com/VolkerMuehlhaus/gds2openEMS/blob/main/doc/XML_stackup_format.md).
 
 **Temperature coefficients of metals and resistors.** A material can give `TC1`, `TC2`, `TNom` and the valid range `TMin`..`TMax` (°C) for its conductivity or sheet resistance, as in a SPICE resistor model. `settings['temperature']` (°C) builds the model at that temperature; without it nothing changes. Outside the valid range, the log shows a warning.
 
@@ -37,6 +31,10 @@ The main new features of the last months, with the version that brought them:
 **Thermal conductivity tables in °C.** `<Table TemperatureUnit="C">` gives the temperatures of a table in °C; a table without it stays in kelvin. openEMS doesn't use the tables; the reader reads them as gds2palace does. The Stackup Editor has a Temperature unit column on its Thermal Tables tab: new tables are in °C, and changing the unit can convert the points. The editor now really sorts the points of a table by temperature when saving.
 
 **Stackup Editor: temperature coefficients and simulators.** The Materials tab has a column **Temp. Coeff.** for Conductor and Resistor materials, with a dialog for TC1, TC2, the nominal temperature and the valid range (°C); cells that don't apply to a material's type are grey. Thermal Cond. and Thermal Table are now one column (a number or a table name, … for values per direction), and the headers are on two lines. On the Layers tab, Priority now follows Datatype, and its headers are on two lines too. The File Description tab has checkboxes for the kinds of simulation a stackup is made for: FDTD, FEM (EM), FEM (thermal). Convert to legacy format removes the format 4.0 items.
+
+**Fix, de-embedding of in-plane ports in `-x` or `-y`:** `port_information.json` had a negative length and width for these ports, so `scripts/deembed_openEMS.py` added the estimated port inductance instead of taking it out. The S-parameters without de-embedding were right. `deembed_openEMS.py` now also gives the right result for models that were built before: run it again on their Touchstone file.
+
+**Fix, dual dipole examples: the antenna pattern always belongs to the current model.** After a change of the model, the scripts could show the stored pattern of the earlier run. In your own antenna scripts, add `read_cached=False` to the call of `CalcNF2FF()`.
 
 ## 17-21-Dec-2026 (0.11.0, released 21-Dec-2026)
 

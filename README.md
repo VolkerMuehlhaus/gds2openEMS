@@ -7,6 +7,7 @@ created for the IHP SG13G2 RFIC technology.
 
 # What's New
 
+- **Stackup format 4.0** (0.12.0): layers for thermal models only are left out of openEMS models, and `settings['temperature']` builds a model at another temperature, with the temperature coefficients of metals and resistors, see [`XML_stackup_format.md`](./doc/XML_stackup_format.md)
 - **More accurate S-parameters** (0.11.0): when all ports are simulated, the small reflections of the ports that are not excited are taken into account, and ports are found by their number, so the order in which a script adds them doesn't matter
 - **Assemblies of dies** (0.10.0): a dielectric with a drawn outline has exactly that size, and dies that are not in the layout are left out of the model, see [`XML_stackup_format.md`](./doc/XML_stackup_format.md)
 - **Fill factor of merged vias** (0.8.2): vias merged by gds_prepare_for_EM or setupEM keep their real conductance with `settings['fill_factor_correction']`
