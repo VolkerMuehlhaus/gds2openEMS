@@ -2,7 +2,7 @@
 
 Volker Mühlhaus, volker@muehlhaus.com
 ---
-Document version: 2026-12-21 (v3)
+Document version: 2026-12-26 (v3)
 
 ## Contents
 [What's New](#whats-new)
@@ -44,6 +44,7 @@ Document version: 2026-12-21 (v3)
 
 This chapter gives a brief overview of the major changes since the previous edition (v2, March 2025) of this guide, newest first. For the complete, dated change log, see [`CHANGES.md`](https://github.com/VolkerMuehlhaus/gds2openEMS/blob/main/doc/CHANGES.md) in the repository.
 
+- **Stackup format 4.0** (0.12.0): layers for thermal models only are left out of openEMS models, and `settings['temperature']` (°C) builds a model at another temperature, with the temperature coefficients of metals and resistors. See [`XML_stackup_format.md`](../XML_stackup_format.md).
 - **More accurate S-parameters** (0.11.0): when all ports are simulated, the small reflections of the ports that are not excited are taken into account, and ports are found by their number, so the order in which a script adds them doesn't matter.
 - **Assemblies of dies and stackup format 3.2** (0.8.1 to 0.10.0): a dielectric with a drawn outline has exactly that size, dies that are not in the layout are left out, and stackups can use Priority for overlapping volumes, a datatype per layer and limits for variables. See [`XML_stackup_format.md`](../XML_stackup_format.md).
 - **Fill factor of merged vias** (0.8.2): `settings['fill_factor_correction']` also uses the fill factor that gds_prepare_for_EM and setupEM store in the layout. See [Input files](#input-files).
