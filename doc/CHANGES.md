@@ -20,6 +20,10 @@ The main new features of the last months, with the version that brought them:
 - **Stackup XML editor**: `stackupEditor` (October)
 - **Resonance estimation**: stop when the result has converged (0.6.2)
 
+## From 28-Dec-2026 (not released yet)
+
+**Fix, too much inductance removed at wide ports (`scripts/deembed_openEMS.py`):** the formula for the port inductance was made for narrow strips. For ports much wider than long it was far too large: 3 times for a port 10 times wider than long, 80 times at 50. The `_deembedded` result then had a negative inductance at the port, and circuit models made from it could be unstable. The script now uses the exact formula for a flat strip. For ports up to 3 times wider than long, the value changes by 8 % or less. The S-parameters without de-embedding were right. To correct an existing result, run the new script again on its Touchstone file.
+
 ## 21-26-Dec-2026 (0.12.0, released 26-Dec-2026)
 
 **Stackup format 4.0: layers for thermal models only.** A stackup layer with `Type="thermal"` is meant for gds2palace's Elmer thermal models, for example the body of a thin film resistor that takes a heat source, while the same GDS layer is a resistive sheet for EM. openEMS models leave such a layer out, also where shapes are drawn on it. Stackup files of format 4.0 can therefore be used for openEMS too; before, the stackup reader warned that the file was newer than it is. The Stackup Editor offers the type and marks such layers "thermal only" in its preview. See [XML_stackup_format.md](https://github.com/VolkerMuehlhaus/gds2openEMS/blob/main/doc/XML_stackup_format.md).
