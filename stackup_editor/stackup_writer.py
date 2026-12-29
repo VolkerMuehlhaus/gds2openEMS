@@ -36,15 +36,20 @@ repo's own gds2openEMS.stackup_reader. Per this workspace's convention (see
 CLAUDE.md), the two are duplicated, not shared/symlinked.
 """
 
-__version__ = "1.6.0"
+__version__ = "1.7.0"
+
+import datetime
 
 import ast
+import contextlib
+import io
 import xml.etree.ElementTree as ET
 
 from gds2openEMS import stackup_reader
 
 VALID_MATERIAL_TYPES = ("Conductor", "Dielectric", "Semiconductor", "Resistor")
-VALID_LAYER_TYPES = ("conductor", "via", "dielectric", "sheet")
+# "thermal": a layer for thermal models only, left out of EM models (schemaVersion "4.0")
+VALID_LAYER_TYPES = ("conductor", "via", "dielectric", "sheet", "thermal")
 VALID_DERIVED_OPERATIONS = ("AND", "OR", "XOR", "NOT", "SIZE")
 
 # Attribute order to enforce on save for a <Layer>/<Dielectric> that has Reference set,
@@ -109,6 +114,10 @@ def new_stackup_tree(length_unit="um", schema_version="2.0"):
 
 GENERATOR_COMMENT_PREFIX = "Created/modified using the XML Stackup Editor in"
 DESCRIPTION_COMMENT_PREFIX = "File description:"
+# the date of the last save: the last line of the description block, so that every stackup reader's
+# read_file_description() (also released ones) returns it with the description, and setupEM shows it there.
+# get_file_description() leaves it out, so the editable description never contains it.
+LAST_CHANGED_COMMENT_PREFIX = "Last changed:"
 _HEADER_SEPARATOR_TEXT = "=" * 60
 
 
@@ -163,18 +172,19 @@ def _legacy_description_block_length(children):
   return 0
 
 
-def stamp_header_comments(root, app_name, description=""):
+def stamp_header_comments(root, app_name, description="", last_changed=None):
   """Insert or update the header comment block at the very top of the stackup root:
-     a fixed "created with" stamp, and - only if description is non-empty - a
-     separator line, one comment per description line (just the user's text, with
-     no prefix added), and a closing separator. Idempotent: replaces a previously-
+     a fixed "created with" stamp, a separator line, one comment per description line
+     (just the user's text, with no prefix added), the date of this change
+     ("Last changed: YYYY-MM-DD"), and a closing separator. Idempotent: replaces a previously-
      stamped header block (old single-comment format included) instead of stacking a
      new one on every save; any other pre-existing comments/elements are left
      untouched.
   Args:
       root (xml.etree.ElementTree.Element): the <Stackup> root element
       app_name (string): name of the host application (e.g. "openEMS Stackup Editor")
-      description (string): optional free-text description of the file
+      description (string): optional free-text description of the file, without its "Last changed" line
+      last_changed (datetime.date or string): the date to stamp, default today
   """
   children = list(root)
   _, block_length = _new_format_description(children)
@@ -187,14 +197,26 @@ def stamp_header_comments(root, app_name, description=""):
     root.remove(root[0])
 
   nodes = [ET.Comment(f" {_sanitize_comment_text(GENERATOR_COMMENT_PREFIX + ' ' + app_name)} ")]
-  description_lines = [_sanitize_comment_text(line) for line in (description or "").strip().splitlines()]
-  if description_lines:
-    nodes.append(ET.Comment(f" {_HEADER_SEPARATOR_TEXT} "))
-    nodes.extend(ET.Comment(f" {line} ") for line in description_lines)
-    nodes.append(ET.Comment(f" {_HEADER_SEPARATOR_TEXT} "))
+  description_lines = [_sanitize_comment_text(line) for line in (description or "").strip().splitlines()
+                       if not line.strip().startswith(LAST_CHANGED_COMMENT_PREFIX)]
+  if last_changed is None:
+    last_changed = datetime.date.today()
+  nodes.append(ET.Comment(f" {_HEADER_SEPARATOR_TEXT} "))
+  nodes.extend(ET.Comment(f" {line} ") for line in description_lines)
+  nodes.append(ET.Comment(f" {LAST_CHANGED_COMMENT_PREFIX} {last_changed} "))
+  nodes.append(ET.Comment(f" {_HEADER_SEPARATOR_TEXT} "))
 
   for i, node in enumerate(nodes):
     root.insert(i, node)
+
+
+def get_last_changed(root):
+  """The date of the "Last changed" line of the description block (a string, YYYY-MM-DD), or "" if there is none."""
+  lines, _ = _new_format_description(list(root))
+  for line in lines or ():
+    if line.startswith(LAST_CHANGED_COMMENT_PREFIX):
+      return line[len(LAST_CHANGED_COMMENT_PREFIX):].strip()
+  return ""
 
 
 def get_file_description(root):
@@ -207,7 +229,7 @@ def get_file_description(root):
   """
   lines, _ = _new_format_description(list(root))
   if lines is not None:
-    return "\n".join(lines)
+    return "\n".join(line for line in lines if not line.startswith(LAST_CHANGED_COMMENT_PREFIX))
   for child in root:
     if child.tag is ET.Comment:
       text = (child.text or "").strip()
@@ -301,6 +323,185 @@ def stamp_variables_format_comment(root, min_reader_version):
   root.insert(insert_index, ET.Comment(f" {VARIABLES_FORMAT_COMMENT_PREFIX} {min_reader_version} or newer "))
 
 
+# The stamp of a file that needs schemaVersion "3.2": it names the 3.2 features the file uses, e.g.
+# "Stackup format 3.2 features used (Priority, allowed values of Variables) require gds2openEMS
+# util_stackup_reader.py version 1.11.0 or newer". The second text is an earlier wording, written for any
+# 3.2 feature; it is replaced by the first one on the next save.
+FORMAT_32_COMMENT_PREFIX = "Stackup format 3.2 features used"
+DIRECTIONAL_FORMAT_COMMENT_PREFIX = "Direction-dependent thermal conductivity (.xy/.z) and Priority require gds2openEMS util_stackup_reader.py version"
+FORMAT_32_MIN_READER_VERSION = "1.11.0"   # the reader that introduced schemaVersion "3.2"
+
+
+def format_32_features_used(root):
+  """The schemaVersion "3.2" features this stackup uses, as short names for the stamp comment."""
+  features = []
+  if _uses_directional_attributes(root):
+    features.append("thermal conductivity per direction")
+  if _uses_priority(root):
+    features.append("Priority")
+  if _uses_variable_limits(root):
+    features.append("allowed values of Variables")
+  if _uses_datatype(root):
+    features.append("Datatype")
+  return features
+
+
+def _is_format_32_comment(child):
+  text = (child.text or "").strip() if child.tag is ET.Comment else ""
+  return text.startswith(FORMAT_32_COMMENT_PREFIX) or text.startswith(DIRECTIONAL_FORMAT_COMMENT_PREFIX)
+
+
+def has_format_32_comment(root):
+  """True if the file has the 3.2 stamp comment, in today's or the earlier wording."""
+  return any(_is_format_32_comment(child) for child in root)
+
+
+def stamp_format_32_comment(root):
+  """Insert or update the comment that names the schemaVersion "3.2" features this file uses and the reader
+     version they need. Same placement as stamp_variables_format_comment(). Replaces an earlier stamp, also
+     one in the earlier wording, which named thermal conductivity per direction and Priority whatever the
+     file used. Without any 3.2 feature in use, the stamp is removed and none is written."""
+  for child in list(root):
+    if _is_format_32_comment(child):
+      root.remove(child)
+  features = format_32_features_used(root)
+  if not features:
+    return
+
+  insert_index = 0
+  for child in root:
+    if child.tag is ET.Comment:
+      insert_index += 1
+    else:
+      break
+  root.insert(insert_index, ET.Comment(
+      f" {FORMAT_32_COMMENT_PREFIX} ({', '.join(features)}) require gds2openEMS util_stackup_reader.py "
+      f"version {FORMAT_32_MIN_READER_VERSION} or newer "))
+
+
+# The stamp of a file that needs schemaVersion "4.0": thermal-only layers (<Layer Type="thermal">), temperature
+# coefficients (TC1/TC2/TNom/TMin/TMax on <Material>), Simulators on <Stackup>, TemperatureUnit on <Table>.
+FORMAT_40_COMMENT_PREFIX = "Stackup format 4.0 features used"
+FORMAT_40_MIN_READER_VERSION = "1.12.0"   # the reader that introduced schemaVersion "4.0"
+
+
+def _uses_thermal_layers(root):
+  """True if any Layer has Type="thermal" (a layer for thermal models only)."""
+  return any((el.get("Type") or "").strip().lower() == "thermal" for el in root.iter("Layer"))
+
+
+TEMPERATURE_COEFFICIENT_ATTRIBUTES = ("TC1", "TC2", "TNom", "TMin", "TMax")
+
+
+def _uses_temperature_coefficients(root):
+  """True if any Material has a temperature coefficient attribute."""
+  return any(el.get(attr) not in (None, "") for el in root.iter("Material") for attr in TEMPERATURE_COEFFICIENT_ATTRIBUTES)
+
+
+def _uses_simulators(root):
+  """True if the <Stackup> names the simulators it is made for."""
+  return (root.get("Simulators") or "").strip() != ""
+
+
+# TemperatureUnit of a <Table>: C or K (also without the attribute). Kept here, not taken from the reader, so the
+# editor also works with a reader that is older than this format.
+TABLE_TEMPERATURE_UNITS = ("C", "K")
+
+
+def _uses_table_temperature_unit(root):
+  """True if any <Table> states the unit of its temperatures (without it, kelvin)."""
+  return any((el.get("TemperatureUnit") or "").strip() != "" for el in root.iter("Table"))
+
+
+def format_40_features_used(root):
+  """The schemaVersion "4.0" features this stackup uses, as short names for the stamp comment."""
+  features = []
+  if _uses_thermal_layers(root):
+    features.append("thermal-only layers")
+  if _uses_temperature_coefficients(root):
+    features.append("temperature coefficients")
+  if _uses_simulators(root):
+    features.append("Simulators")
+  if _uses_table_temperature_unit(root):
+    features.append("table temperatures in degC")
+  return features
+
+
+def _is_format_40_comment(child):
+  return child.tag is ET.Comment and (child.text or "").strip().startswith(FORMAT_40_COMMENT_PREFIX)
+
+
+def stamp_format_40_comment(root):
+  """Insert, keep or remove the comment that names the schemaVersion "4.0" features this file uses and the
+     reader version they need, as stamp_format_32_comment() does for the 3.2 features."""
+  for child in list(root):
+    if _is_format_40_comment(child):
+      root.remove(child)
+  features = format_40_features_used(root)
+  if not features:
+    return
+  insert_index = 0
+  for child in root:
+    if child.tag is ET.Comment:
+      insert_index += 1
+    else:
+      break
+  root.insert(insert_index, ET.Comment(
+      f" {FORMAT_40_COMMENT_PREFIX} ({', '.join(features)}) require gds2openEMS util_stackup_reader.py "
+      f"version {FORMAT_40_MIN_READER_VERSION} or newer "))
+
+
+def directional_attribute_names():
+  """Every direction-dependent Material attribute the reader supports, e.g. "ThermalConductivity.z"."""
+  return [f"{base}.{suffix}" for base in stackup_reader.DIRECTIONAL_MATERIAL_ATTRIBUTES
+          for suffix in stackup_reader.DIRECTION_SUFFIXES]
+
+
+def _uses_directional_attributes(root):
+  """True if any Material has a direction-dependent attribute (any "<Property>.<suffix>" attribute, also an
+     unsupported one: validation reports that, and such a file is newer than "3.1" in any case)."""
+  materials_el = get_materials_element(root)
+  if materials_el is None:
+    return False
+  return any("." in attr for el in materials_el.findall("Material") for attr in el.attrib)
+
+
+VARIABLE_LIMIT_ATTRIBUTES = ("Min", "Max", "Step", "List", "Description")
+
+
+def _uses_variable_limits(root):
+  """True if any Variable has allowed values or a description (Min/Max/Step/List/Description)."""
+  return any(el.get(attr) not in (None, "") for el in root.iter("Variable") for attr in VARIABLE_LIMIT_ATTRIBUTES)
+
+
+def _allowed_values_problem(variables_el):
+  """The reader's own check of the Variables' allowed values (Min/Max/Step/List): its error message, or
+     None. Run only once the Variables are otherwise valid."""
+  printed = io.StringIO()
+  try:
+    with contextlib.redirect_stdout(printed):
+      variables = stackup_reader.variables_list()
+      for element in variables_el.findall("Variable"):
+        variables.append(stackup_reader.variable(element))
+      variables.resolve_all()
+      variables.check_allowed_values()
+  except SystemExit:
+    text = printed.getvalue().strip().splitlines()
+    return text[-1].replace("ERROR: ", "", 1) if text else "invalid allowed values of a Variable"
+  return None
+
+
+def _uses_datatype(root):
+  """True if any Layer or derived layer Operand has a Datatype, or a Dielectric a BoundaryDatatype."""
+  return (any(el.get("Datatype") not in (None, "") for tag in ("Layer", "Operand") for el in root.iter(tag))
+          or any(el.get("BoundaryDatatype") not in (None, "") for el in root.iter("Dielectric")))
+
+
+def _uses_priority(root):
+  """True if any Dielectric or Layer has a Priority (where volumes overlap, the higher one wins)."""
+  return any(el.get("Priority") not in (None, "") for tag in ("Dielectric", "Layer") for el in root.iter(tag))
+
+
 def _uses_variables_or_expressions(root):
   """True if this stackup's current content actually needs <Variables>/"="-expression
      support: any <Variable> declared, or any attribute value anywhere in the tree starting
@@ -349,8 +550,14 @@ def required_schema_version(root):
   Args:
       root (xml.etree.ElementTree.Element): the <Stackup> root element
   Returns:
-      string: "2.0", "3.0", or "3.1"
+      string: "2.0", "3.0", "3.1", "3.2" ("3.2": direction-dependent material attributes, Priority,
+      allowed values of Variables) or "4.0" (thermal-only layers, temperature coefficients, Simulators)
   """
+  if format_40_features_used(root):
+    return "4.0"
+  if (_uses_directional_attributes(root) or _uses_priority(root) or _uses_variable_limits(root)
+      or _uses_datatype(root)):
+    return "3.2"
   if _uses_variables_or_expressions(root):
     return "3.1"
   if _uses_reference_positioning(root) or _uses_derived_layers(root):
@@ -368,11 +575,11 @@ def _sort_layers_by_resulting_zmin (root):
      current order untouched if the data can't be fully resolved right now (e.g. a
      mid-edit invalid state) - sort order isn't worth blocking a save over.
 
-     Any comment in <Layers> is moved to the very beginning of the section (ahead of the
-     optional <Substrate Offset=".../">, ahead of every <Layer>) rather than left in its
-     original slot: sorting means whichever <Layer> a comment used to introduce may no
-     longer sit next to it, so leaving it in place would misleadingly suggest it still
-     describes whatever ended up there instead.
+     A comment in <Layers> belongs to the <Layer> that follows it and moves with that
+     layer, so it still introduces the same layer after sorting. Comments in front of the
+     optional <Substrate Offset=".../"> stay with it at the beginning, comments after the
+     last <Layer> stay at the end. The sort is stable: layers with the same Zmin keep
+     their order.
   """
   layers_el = get_layers_element(root)
   if layers_el is None:
@@ -387,12 +594,25 @@ def _sort_layers_by_resulting_zmin (root):
     return
 
   zmin_by_name = {metal.name: metal.zmin for metal in metals_list.metals}
-  sorted_layers = sorted(layer_elements, key=lambda el: zmin_by_name.get(el.get("Name"), float("-inf")), reverse=True)
 
   children = list(layers_el)
-  comments = [child for child in children if child.tag is ET.Comment]
-  substrate_el = layers_el.find("Substrate")
-  new_children = comments + ([substrate_el] if substrate_el is not None else []) + sorted_layers
+  head = []       # the <Substrate> with the comments in front of it
+  groups = []     # one list per <Layer>: its comments, then the layer
+  pending = []    # comments not yet given to an element
+  others = []     # anything else: kept, after the layers
+  for child in children:
+    if child.tag is ET.Comment:
+      pending.append(child)
+    elif child.tag == "Substrate":
+      head.extend(pending + [child])
+      pending = []
+    elif child.tag == "Layer":
+      groups.append(pending + [child])
+      pending = []
+    else:
+      others.append(child)
+  groups.sort(key=lambda group: zmin_by_name.get(group[-1].get("Name"), float("-inf")), reverse=True)
+  new_children = head + [child for group in groups for child in group] + others + pending
 
   for child in children:
     layers_el.remove(child)
@@ -408,10 +628,9 @@ def _sort_table_points_by_temperature(root):
      its own, so an out-of-order file can produce a physically wrong piecewise-linear
      lookup curve for any downstream tool that relies on file order.
 
-     parse_substrate() builds a thermal_tables_list internally but does not return it, so
-     this builds the smaller building block directly: one shared variables_list, then
-     stackup_reader.thermal_table(table_el, variables) per <Table> to get each Point's
-     resolved Temperature, in the same order as findall("Point").
+     Each Point's Temperature is resolved on its own (with one shared variables_list):
+     stackup_reader.thermal_table(...).points is sorted already, so it can't be paired with
+     the Points in file order.
 
      Silently leaves order untouched if Temperature can't be fully resolved right now -
      same "don't block save over a sort" reasoning as _sort_layers_by_resulting_zmin(); in
@@ -441,12 +660,10 @@ def _sort_table_points_by_temperature(root):
     if len(point_elements) < 2:
       continue
     try:
-      resolved = stackup_reader.thermal_table(table_el, variables)
+      temperature_by_id = {id(el): float(stackup_reader.resolve_attr(el, "Temperature", None, variables))
+                           for el in point_elements}
     except (Exception, SystemExit):
       continue
-    if len(resolved.points) != len(point_elements):
-      continue  # defensive - should never happen for a well-formed Table
-    temperature_by_id = {id(el): t for el, (t, _k) in zip(point_elements, resolved.points)}
     sorted_points = sorted(point_elements, key=lambda el: temperature_by_id[id(el)])
 
     children = list(table_el)
@@ -465,11 +682,12 @@ def save_stackup_tree(tree, filename):
   Note: this re-serializes the whole document, so exact original whitespace and
   attribute order may change (any Reference-using Layer/Dielectric has its attribute
   order deliberately normalized - see _reorder_attributes()), <Layer> entries are
-  reordered by resulting Zmin, descending - see _sort_layers_by_resulting_zmin() - and
+  reordered by resulting Zmin, descending, each with the comments in front of it - see
+  _sort_layers_by_resulting_zmin() - and
   each <Table>'s <Point> entries are reordered by resolved Temperature, ascending - see
   _sort_table_points_by_temperature(). Comments and all element content are preserved.
 
-  Also self-corrects schemaVersion="2.0"/"3.0" up to "3.0"/"3.1" if the content now needs it
+  Also self-corrects schemaVersion up to "3.0"/"3.1"/"3.2" if the content now needs it
   (see required_schema_version()) - every write goes through here, so this is the one place
   that reliably catches it regardless of which code path added the Reference attribute or
   the first <Variable>/"="-expression. Deliberately one-directional: never downgrades a
@@ -484,10 +702,24 @@ def save_stackup_tree(tree, filename):
   root = tree.getroot()
 
   needed = required_schema_version(root)
-  if needed == "3.1" and root.get("schemaVersion") != "3.1":
+  current = stackup_reader._parse_schema_version(root.get("schemaVersion"))
+  if current is not None and current >= stackup_reader._parse_schema_version(needed):
+    # never lowered: a newer file stays newer. A 3.2 stamp it has is kept in step with the features used
+    if has_format_32_comment(root):
+      stamp_format_32_comment(root)
+    if any(_is_format_40_comment(child) for child in root):
+      stamp_format_40_comment(root)
+  elif needed == "4.0":
+    root.set("schemaVersion", "4.0")
+    stamp_format_32_comment(root)
+    stamp_format_40_comment(root)
+  elif needed == "3.2":
+    root.set("schemaVersion", "3.2")
+    stamp_format_32_comment(root)
+  elif needed == "3.1":
     root.set("schemaVersion", "3.1")
     stamp_variables_format_comment(root, stackup_reader.__version__)
-  elif needed == "3.0" and root.get("schemaVersion") != "3.0":
+  elif needed == "3.0":
     root.set("schemaVersion", "3.0")
     # Reference and DerivedLayers are independent reasons "3.0" might be needed - stamp
     # whichever one(s) are actually in use, not just one or the other
@@ -512,6 +744,7 @@ def save_stackup_tree(tree, filename):
   _sort_table_points_by_temperature(root)
 
   ET.indent(tree, space="  ")
+  root.tail = "\n"   # the file ends with a newline
   tree.write(filename, xml_declaration=True, encoding="UTF-8")
 
 
@@ -733,20 +966,28 @@ def remove_variable(root, element):
 
 
 def get_operand_layers(element):
-  """Layer numbers (as strings, in document order) of a DerivedLayer's <Operand> children."""
-  return [operand.get("Layer") for operand in element.findall("Operand")]
+  """Layers (as strings, in document order) of a DerivedLayer's <Operand> children: the layer number, or
+     "number/datatype" for an operand with a Datatype (e.g. "66/20")."""
+  return [operand.get("Layer") if not operand.get("Datatype") else f'{operand.get("Layer")}/{operand.get("Datatype")}'
+          for operand in element.findall("Operand")]
 
 
 def set_operands(element, layer_numbers):
   """Replace a DerivedLayer element's <Operand> children with one per given layer
   number, in order - order matters for Operation="NOT" (first operand minus the rest).
   Args:
-      layer_numbers (list of str/int): GDSII or other-DerivedLayer layer numbers
+      layer_numbers (list of str/int): GDSII or other-DerivedLayer layer numbers; "number/datatype" for
+        an operand that is read from one GDS datatype
   """
   for existing in element.findall("Operand"):
     element.remove(existing)
   for layernum in layer_numbers:
-    ET.SubElement(element, "Operand", {"Layer": str(layernum)})
+    # "66/20": layer 66, datatype 20
+    number, _, datatype = str(layernum).partition("/")
+    attributes = {"Layer": number.strip()}
+    if datatype.strip():
+      attributes["Datatype"] = datatype.strip()
+    ET.SubElement(element, "Operand", attributes)
 
 
 # -------------------- Table / Point --------------------
@@ -896,6 +1137,40 @@ def _int_problem(value, known_variable_names):
   return None
 
 
+def _temperature_coefficient_problems(el, label, known_variable_names):
+  """Problems with a Material's TC1/TC2/TNom/TMin/TMax (schemaVersion 4.0), the same rules as the reader's
+     material.read_temperature_coefficients(). Range checks only where all three temperatures are numbers."""
+  given = {attr: el.get(attr) for attr in TEMPERATURE_COEFFICIENT_ATTRIBUTES if el.get(attr) not in (None, "")}
+  if not given:
+    return []
+  problems = []
+  for attr, value in given.items():
+    problem = _numeric_problem(value, known_variable_names)
+    if problem:
+      problems.append(f"Material '{label}' has invalid {attr}='{value}' ({problem})")
+  if not ({"TC1", "TC2"} & set(given)):
+    problems.append(f"Material '{label}' has {', '.join(given)} without TC1 or TC2")
+    return problems
+  missing = [attr for attr in ("TNom", "TMin", "TMax") if attr not in given]
+  if missing:
+    problems.append(f"Material '{label}': temperature coefficients need TNom, TMin and TMax (degC, the valid range "
+                    f"of the data); missing: {', '.join(missing)}")
+  mtype = (el.get("Type") or "").upper()
+  if mtype and mtype not in ("CONDUCTOR", "RESISTOR"):
+    problems.append(f"Material '{label}': temperature coefficients are supported on Conductor and Resistor "
+                    f"materials only")
+  if not missing and all(_is_float(given[attr]) for attr in ("TNom", "TMin", "TMax")):
+    tnom, tmin, tmax = (float(given[attr]) for attr in ("TNom", "TMin", "TMax"))
+    if not (tmin < tmax and tmin <= tnom <= tmax):
+      problems.append(f"Material '{label}': TMin < TMax is required, with TNom between them")
+    elif all(_is_float(given.get(attr, "0")) for attr in ("TC1", "TC2")):
+      tc1, tc2 = float(given.get("TC1", 0)), float(given.get("TC2", 0))
+      for limit in (tmin, tmax):
+        if 1 + tc1 * (limit - tnom) + tc2 * (limit - tnom) ** 2 <= 0:
+          problems.append(f"Material '{label}': TC1/TC2 give a resistance of 0 or below at {limit:g} degC")
+  return problems
+
+
 def validate_stackup(root):
   """Validate Variables/Tables/Materials/Dielectrics/Layers/DerivedLayers against the rules
      in XML_stackup_format.md.
@@ -971,6 +1246,12 @@ def validate_stackup(root):
   if remaining_variable_deps:
     errors.append(f"Circular Variable reference detected among: {sorted(remaining_variable_deps.keys())}")
 
+  # allowed values of the Variables (Min/Max/Step/List), checked by the reader itself
+  if not errors and variables_el is not None and _uses_variable_limits(root):
+    problem = _allowed_values_problem(variables_el)
+    if problem:
+      errors.append(problem)
+
   # Tables are validated before Materials, and their names collected into table_names, since
   # a Material's ThermalConductivityTable cross-references a Table by name (see below)
   tables_el = get_tables_element(root)
@@ -986,6 +1267,10 @@ def validate_stackup(root):
         errors.append(f"Duplicate table Name '{name}'")
       else:
         table_names.append(name)
+
+      unit = el.get("TemperatureUnit")
+      if unit is not None and unit.strip().upper() not in TABLE_TEMPERATURE_UNITS:
+        errors.append(f"Table '{label}' has invalid TemperatureUnit='{unit}' (C for degC, or K)")
 
       seen_temperatures = []  # concrete float literals only - expressions aren't evaluated here
       for point_el in el.findall("Point"):
@@ -1039,9 +1324,33 @@ def validate_stackup(root):
           if problem:
             errors.append(f"Material '{label}' has invalid {attr}='{value}' ({problem})")
 
-      table_ref = el.get("ThermalConductivityTable")
-      if table_ref and not _is_expression(table_ref) and table_ref not in table_names:
-        errors.append(f"Material '{label}' references undefined ThermalConductivityTable '{table_ref}'")
+      for table_attr in ["ThermalConductivityTable"] + [f"ThermalConductivityTable.{suffix}"
+                                                         for suffix in stackup_reader.DIRECTION_SUFFIXES]:
+        table_ref = el.get(table_attr)
+        if table_ref and not _is_expression(table_ref) and table_ref not in table_names:
+          errors.append(f"Material '{label}' references undefined {table_attr} '{table_ref}'")
+
+      # direction-dependent values: only .xy/.z, only on thermal conductivity, a constant or a table per direction
+      for attr in el.attrib:
+        if "." not in attr:
+          continue
+        base, suffix = attr.rsplit(".", 1)
+        if base not in stackup_reader.DIRECTIONAL_MATERIAL_ATTRIBUTES:
+          errors.append(f"Material '{label}' has unsupported attribute {attr} (direction-dependent values exist "
+                        f"only for {' and '.join(stackup_reader.DIRECTIONAL_MATERIAL_ATTRIBUTES)})")
+        elif suffix not in stackup_reader.DIRECTION_SUFFIXES:
+          errors.append(f"Material '{label}' has unsupported attribute {attr} (use {base}.xy or {base}.z)")
+      for suffix in stackup_reader.DIRECTION_SUFFIXES:
+        value = el.get(f"ThermalConductivity.{suffix}")
+        if value is not None and value != "":
+          problem = _numeric_problem(value, known_variable_names)
+          if problem:
+            errors.append(f"Material '{label}' has invalid ThermalConductivity.{suffix}='{value}' ({problem})")
+          if el.get(f"ThermalConductivityTable.{suffix}"):
+            errors.append(f"Material '{label}' has both ThermalConductivity.{suffix} and "
+                          f"ThermalConductivityTable.{suffix} (a constant or a table per direction)")
+
+      errors += _temperature_coefficient_problems(el, label, known_variable_names)
 
   dielectrics_el = get_dielectrics_element(root)
   dielectric_names = []
@@ -1131,6 +1440,20 @@ def validate_stackup(root):
         if problem:
           errors.append(f"Dielectric '{label}' has invalid Boundary='{boundary}' ({problem})")
 
+      priority = el.get("Priority")
+      if priority is not None and priority != "":
+        problem = _int_problem(priority, known_variable_names)
+        if problem:
+          errors.append(f"Dielectric '{label}' has invalid Priority='{priority}' ({problem})")
+
+      boundary_datatype = el.get("BoundaryDatatype")
+      if boundary_datatype is not None and boundary_datatype != "":
+        problem = _int_problem(boundary_datatype, known_variable_names)
+        if problem:
+          errors.append(f"Dielectric '{label}' has invalid BoundaryDatatype='{boundary_datatype}' ({problem})")
+        elif not boundary:
+          errors.append(f"Dielectric '{label}' has a BoundaryDatatype but no Boundary layer")
+
     # circular Dielectric -> Dielectric Reference check (Reference only ever targets another
     # Dielectric, so - unlike Layer's Reference - there's no ambiguous-namespace case here)
     dielectric_reference_target = {}
@@ -1191,8 +1514,8 @@ def validate_stackup(root):
       if not material:
         errors.append(f"Layer '{label}' is missing required attribute 'Material'")
       elif material.upper() == stackup_reader.PEC_MATERIAL_NAME.upper():
-        if ltype and ltype.lower() not in ("conductor", "via", "sheet"):
-          errors.append(f"Layer '{label}' uses reserved Material 'PEC', which is only valid on conductor/via/sheet layers, not '{ltype}'")
+        if ltype and ltype.lower() not in ("conductor", "via", "sheet", "thermal"):
+          errors.append(f"Layer '{label}' uses reserved Material 'PEC', which is only valid on conductor/via/sheet/thermal layers, not '{ltype}'")
         # else: valid, no <Materials> entry required
       elif material.upper() == "AIR":
         pass  # built-in default material, no <Materials> entry required
@@ -1219,6 +1542,21 @@ def validate_stackup(root):
         problem = _int_problem(layernum, known_variable_names)
         if problem:
           errors.append(f"Layer '{label}' has invalid Layer='{layernum}' ({problem})")
+
+      priority = el.get("Priority")
+      if priority is not None and priority != "":
+        problem = _int_problem(priority, known_variable_names)
+        if problem:
+          errors.append(f"Layer '{label}' has invalid Priority='{priority}' ({problem})")
+
+      datatype = el.get("Datatype")
+      if datatype is not None and datatype != "":
+        problem = _int_problem(datatype, known_variable_names)
+        if problem:
+          errors.append(f"Layer '{label}' has invalid Datatype='{datatype}' ({problem})")
+        elif layernum in {d.get("Layer") for d in root.iter("DerivedLayer")}:
+          errors.append(f"Layer '{label}' has a Datatype, but its layer {layernum} is a derived layer "
+                        "(computed, nothing is read from the layout for it)")
 
       # sheet-thickness check only applies when Zmin/Zmax are both concrete literals - an
       # expression-based Zmin/Zmax can't be compared without resolving it (see
@@ -1360,6 +1698,15 @@ def validate_stackup(root):
           problem = _int_problem(operand_layer, known_variable_names)
           if problem:
             errors.append(f"DerivedLayer '{label}' has invalid Operand Layer='{operand_layer}' ({problem})")
+      for operand in el.findall("Operand"):
+        operand_datatype = operand.get("Datatype")
+        if operand_datatype is not None and operand_datatype != "":
+          problem = _int_problem(operand_datatype, known_variable_names)
+          if problem:
+            errors.append(f"DerivedLayer '{label}' has invalid Operand Datatype='{operand_datatype}' ({problem})")
+          elif operand.get("Layer") in {d.get("Layer") for d in all_derived_elements}:
+            errors.append(f"DerivedLayer '{label}': the Operand with Layer='{operand.get('Layer')}' is a derived "
+                          "layer and can have no Datatype")
 
       if op_upper == "SIZE":
         if len(operands) != 1:

@@ -7,16 +7,25 @@ created for the IHP SG13G2 RFIC technology.
 
 # What's New
 
-One major change is that documentation and examples now install gds2openEMS as a module from PyPi (pip install gds2openEMS), instead of the local copy of the modules folder used before. The old method with local copy still works, but the new method using Python module installation is more convenient.
+- **Stackup format 4.0** (0.12.0): layers for thermal models only are left out of openEMS models, and `settings['temperature']` builds a model at another temperature, with the temperature coefficients of metals and resistors, see [`XML_stackup_format.md`](./doc/XML_stackup_format.md)
+- **More accurate S-parameters** (0.11.0): when all ports are simulated, the small reflections of the ports that are not excited are taken into account, and ports are found by their number, so the order in which a script adds them doesn't matter
+- **Assemblies of dies** (0.10.0): a dielectric with a drawn outline has exactly that size, and dies that are not in the layout are left out of the model, see [`XML_stackup_format.md`](./doc/XML_stackup_format.md)
+- **Fill factor of merged vias** (0.8.2): vias merged by gds_prepare_for_EM or setupEM keep their real conductance with `settings['fill_factor_correction']`
+- **Stackup format 3.2** (0.8.1): Priority for overlapping volumes, datatype per layer, limits for stackup variables, also in the Stackup Editor
+- **gdstk instead of gdspy** (0.8.0) for reading GDSII files
+- **Model file for the openEMS command line** (0.7.1): `openEMS <model>.xml` runs a model without Python, e.g. on another computer
+- **GPU engine and new CPU engine** of openEMS (0.7.1), chosen with `settings['engine']`, see [Running on the GPU](./doc/userguide_md_format/Using_OpenEMS_Python_with_IHP_SG13G2_v3.md#running-on-the-gpu)
+- **Ports with different reference impedances** give correct S-parameters (0.7.0)
+- **Ports with several polygons**: separate polygons on one port layer form one port (0.6.7)
+- **`convert2settings`** converts older model scripts to the `settings[]` syntax (October 2026)
+- **Resonance estimation** (0.6.2): openEMS stops when the extrapolated S-parameters have converged
+- **Stackup XML editor**: `stackupEditor` on the command line (October 2026)
+- **Installed from PyPI** (`pip install gds2openEMS`), and models in the **`settings[]` syntax**, as in the gds2palace workflow; the older ways still work
 
-The second major change is that examples and documentation now use the settings[] dictionary syntax for simulation model settings, similar to the gds2palace workflow. The previous model syntax with loose variables ist still supported, so you can choose whatever suits your needs. Long term, the settings[] dictionary syntax is preferred because it allows to switch between openEMS and Palace workflows more easily.
-
-A graphical XML stackup editor was added in the `stackup_editor`directory. When the gds2openEMS Python module is installed, you can call this from the commandline using 'stackupEditor`, with an XML file as optional parameter. Because of this GUI-based stackup editor, the PySide6 module is now a required dependency, and installed automatically when you install the gds2openEMS mdoule.
-
-See [CHANGES.md](./doc/CHANGES.md) for recent additions and fixes.
+See [CHANGES.md](./doc/CHANGES.md) for all changes and fixes.
 
 # Documentation
-An extensive User's Guide of this GDSII to openEMS workflow is available both as Markdown (renders directly on GitHub) and as PDF, generated from the same Markdown source via `scripts/build_userguide_pdf.py`:  
+An extensive User's Guide of this GDSII to openEMS workflow is available both as Markdown (renders directly on GitHub) and as PDF, generated from the same Markdown source with [`doc/pdf_build`](./doc/pdf_build/README.md):  
 [Using openEMS with IHP SG13: Python Workflow User's Guide, Markdown](./doc/userguide_md_format/Using_OpenEMS_Python_with_IHP_SG13G2_v3.md)  
 [Using openEMS with IHP SG13: Python Workflow User's Guide, PDF v3](./doc/Using_OpenEMS_Python_with_IHP_SG13G2_v3.pdf)
 
@@ -24,12 +33,40 @@ An overview of the EM solver ecosystem (tools and utilities) for IHP SG13 can be
 https://github.com/IHP-GmbH/IHP-Open-PDK/tree/main/ihp-sg13g2/libs.doc/doc
 
 # System requirements
-This workflow is based on the Python workflow for OpenEMS, 
-please refer to https://www.openems.de/  
-and https://docs.openems.de/python/install.html#python-linux-install 
+This workflow is based on the Python interface of [openEMS](https://www.openems.de/), which runs on Linux, Windows and macOS.
 
+openEMS and its Python modules (`openEMS`, `CSXCAD`) are not on PyPI. Install them first, then gds2openEMS **into the same Python environment**. In an environment without openEMS, `pip install gds2openEMS` stops with an error, because pip finds no `openEMS` and `CSXCAD` packages.
 
-In addition to OpenEMS (which includes the CSXCAD Python bindings used directly by this workflow), the Python modules gdspy, shapely, numpy and matplotlib must be installed.
+**Linux and macOS:** build openEMS from source with its Python modules. The build script creates a Python environment in the install folder, or uses the one that is active when you call it. From the openEMS documentation, [Install Python Extensions Automatically](https://docs.openems.de/en/latest/install/auto_install.html), which also lists the system packages needed:
+
+```bash
+git clone --recursive https://github.com/thliebig/openEMS-Project.git
+cd openEMS-Project
+./update_openEMS.sh ~/opt/openEMS --python
+source ~/opt/openEMS/venv/bin/activate
+pip install gds2openEMS
+```
+
+**Windows:** download the ready-made openEMS package and unzip it, e.g. to `C:\openEMS` ([Installing Ready-Made Packages](https://docs.openems.de/en/latest/install/package.html)). The package brings the Python modules as wheel files, each for one Python version (named in the file name, e.g. `cp313` for Python 3.13). In the Python environment you want to use ([Install Python Extensions Manually](https://docs.openems.de/en/latest/install/manual_install.html)):
+
+```
+python -m pip install numpy h5py matplotlib
+python -m pip install --no-index --find-links C:\openEMS\python openEMS
+setx CSXCAD_INSTALL_PATH "C:\openEMS"
+pip install gds2openEMS
+```
+
+Open a new command prompt after `setx`. The GPU engine and other features newer than the latest openEMS release need openEMS built from source.
+
+**Check** in that environment, before you look for errors anywhere else:
+
+```
+python -c "import CSXCAD, openEMS, gds2openEMS; print(gds2openEMS.__version__)"
+```
+
+`pip install gds2openEMS` also installs gdstk, shapely, numpy and PySide6 (gds2openEMS 0.7 and older used gdspy). The example scripts plot their results with matplotlib.
+
+gds2openEMS is one of several tools for EM simulation of IHP SG13G2 layouts (KLayout plug-in, FEM workflow with a user interface, layout clean-up, result plots, circuit models). For an overview, see [Which tool for what](https://github.com/VolkerMuehlhaus/gds2palace_ihp_sg13g2/blob/main/doc/toolchain_overview.md).
 
 # Getting the code: pip package vs. local copy
 
@@ -50,6 +87,8 @@ This style is used in all `workflow/` examples now, and it's also what `gds2pala
 As a bonus, `max_cellsize` is computed for you from `fstop`/`unit`/`cells_per_wavelength` instead of you having to compute this explicitely in your own model code.
 - The traditional method was to create model code with **Loose top-level variables** (`fstart = 0e9`, `refined_cellsize = 1`, ...) that are passed individually and positionally. This original style is still fully supported, if you wish to use it. You can find an example for this in `more_examples/local_modules_copy/run_line_viaport.py`.
 
+To convert a model from the loose-variable style to the `settings = {}` style, use the `convert2settings` tool that is installed with gds2openEMS: `convert2settings my_model.py` writes `my_model_settings.py` next to the original, and `convert2settings --gui my_model.py` shows both side by side first. See [Converting older models to the settings syntax](./doc/userguide_md_format/Using_OpenEMS_Python_with_IHP_SG13G2_v3.md#converting-older-models-to-the-settings-syntax) in the User's Guide.
+
 # Automatic meshing
 The default used in all models in this repository is to use **automatic meshing based on geometry**, which tries to detect edges and diagonal areas that need local refinement. Mesh lines that are too close (resulting in slow simulation) will be removed or merged automatically.
 
@@ -58,7 +97,7 @@ The default used in all models in this repository is to use **automatic meshing 
 # Minimum configuration
 The screenshot below shows a minimum configuration for the traditional local-copy path: the XML technology stackup, the GDSII layout, one simulation model file (here named run_inductor_diffport.py) and the utility modules with all the “behind the scenes” code that you don’t need to modify.  
 
-When using the new, recommended installation method with `pip install gds2openEMS` instead, the `modules` folder is NOT required, you just need the XML stackup, the GDSII layout, and your model script.
+When using the new, recommended installation method with `pip install gds2openEMS` instead, the `modules` folder is NOT required, you just need the XML stackup, the GDSII layout, and your model script. The latest IHP stackup files from [XML_stackup/latest/IHP](XML_stackup/latest/IHP) are installed with the package: `utilities.get_stackup_path('SG13G2_FDTD_300um.xml')` returns the full path of one, and `utilities.get_stackup_path()` prints the folder and the available files.
 
 ![Minimum files](./doc/png/minimum_files.png)
 
@@ -128,6 +167,16 @@ The resulting S-parameters can be used for simulation, but you can also extract 
 For all models listed above, polygons for layout and port shape are read from GDSII files. This model is different, it shows how rectangles and polygons can be added by code lines. This can be used in addition to GDSII layout, or instead of GDSII layout.
 
 ![plot](./doc/png/run_line_noGDSII.png)
+
+# How to cite
+
+If you use gds2openEMS in a publication, please cite it. The **Cite this repository** button on the GitHub repository page gives APA and BibTeX entries, generated from [CITATION.cff](./CITATION.cff).
+
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.23918129.svg)](https://doi.org/10.5281/zenodo.23918129)
+
+Each release of gds2openEMS is archived on Zenodo with its own DOI. The DOI above, 10.5281/zenodo.23918129, always resolves to the latest version; the record lists the DOIs of all versions, so you can cite the version you used.
+
+Please also cite openEMS, as its authors [ask](https://github.com/thliebig/openEMS-Project/blob/master/doc-src/publications.rst). Both openEMS references are listed in CITATION.cff.
 
 # License
 

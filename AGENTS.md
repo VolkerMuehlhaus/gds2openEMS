@@ -47,11 +47,16 @@ This file is at the root of the repository
 relative to that root.
 
 **If the user only installed the package** (`pip install gds2openEMS`), the
-documentation, examples and stackup files are not on their disk. Read them on
+documentation and examples are not on their disk. Read them on
 GitHub (prefix the paths below with
 `https://github.com/VolkerMuehlhaus/gds2openEMS/blob/main/`), or suggest
-cloning the repository. The user needs at least one XML stackup file, e.g.
-from [`workflow/`](workflow/), for any model.
+cloning the repository. The user needs at least one XML stackup file
+for any model. The latest IHP stackups from
+[`XML_stackup/latest/IHP/`](XML_stackup/latest/IHP/) ship with the package
+(gds2openEMS 0.7.0 and newer):
+`utilities.get_stackup_path('SG13G2_FDTD_300um.xml')` returns the full path
+of one, and `utilities.get_stackup_path()` without an argument prints the
+folder and the available files. Legacy stackups are not included.
 
 The openEMS and CSXCAD Python bindings are **not** ordinary pip wheels on
 every platform: they are installed with openEMS itself (pre-built for Windows,
@@ -68,14 +73,14 @@ clone, it is [`workflow/modules/`](workflow/modules/).
 |---|---|
 | Overview, installation, examples with result plots | [`README.md`](README.md) |
 | User's guide (workflow, settings, ports, meshing, field dumps, antennas, FAQ) | [`doc/userguide_md_format/Using_OpenEMS_Python_with_IHP_SG13G2_v3.md`](doc/userguide_md_format/Using_OpenEMS_Python_with_IHP_SG13G2_v3.md) (also as PDF in [`doc/`](doc/), generated from the Markdown, see [`doc/pdf_build/`](doc/pdf_build/README.md)) |
-| Installing openEMS and CSXCAD | <https://docs.openems.de/python/install.html>, and "Required software and Python modules" in the user's guide |
+| Installing openEMS and CSXCAD | "Required software and Python modules" in the user's guide, and <https://docs.openems.de/en/latest/install/index.html>. Install gds2openEMS into the Python environment that has openEMS: without it, `pip install gds2openEMS` fails |
 | Change log | [`doc/CHANGES.md`](doc/CHANGES.md) |
 | XML stackup format reference | [`doc/XML_stackup_format.md`](doc/XML_stackup_format.md) |
 | Derived layers (layers computed by boolean operations) | [`doc/derived_layers.md`](doc/derived_layers.md) |
 | Basic example scripts | [`workflow/`](workflow/) |
 | Advanced examples | [`more_examples/README.md`](more_examples/README.md) |
 | Helper scripts (port de-embedding, ...) | [`scripts/README.md`](scripts/README.md) |
-| openEMS itself (FDTD object, NF2FF, ...) | <https://docs.openems.de/python/> |
+| openEMS itself (FDTD object, NF2FF, ...) | <https://docs.openems.de/en/latest/python/python.html> |
 
 ### Code map (read these instead of guessing)
 
@@ -91,10 +96,15 @@ clone, it is [`workflow/modules/`](workflow/modules/).
 
 ### GDSII layout
 
-- `read_gds()` reads the cell named `cellname`, or the first top-level cell if
-  that name doesn't exist. Hierarchy is flattened.
+- `read_gds()` reads the cell named `cellname`, or else the design cell: the
+  top-level cell with the largest bounding box, never KLayout's
+  `$$$CONTEXT_INFO$$$` (gds2openEMS 0.8 and newer; before, the first top-level
+  cell). Hierarchy is flattened.
 - Only the layer numbers in `layerlist` and the datatypes in `purposelist` are
-  read. IHP drawing data is datatype 0: use `purposelist=[0]`.
+  read. IHP drawing data is datatype 0: use `purposelist=[0]`. A stackup layer
+  with a `Datatype` in the XML is read from that datatype instead, whatever
+  `purposelist` says (stackup reader 1.11.0 and newer). `read_gds()` prints a note
+  when shapes on a stackup layer's number are not read: check it.
 - Units: the GDSII coordinates are used as they are, in units of
   `settings['unit']` (normally `1e-6`, i.e. microns).
 - **Ports** and **field dump boxes** are polygons on extra layers that are not
@@ -107,15 +117,22 @@ clone, it is [`workflow/modules/`](workflow/modules/).
 
 ### XML stackup
 
-- Stackup files for openEMS are in [`workflow/`](workflow/):
-  - `SG13G2.xml`, `SG13G2_200um.xml`: SG13G2 with substrate.
-  - `SG13G2_200um_backsideGND.xml`: with backside metal.
-  - `SG13G2_nosub.xml`: no substrate, for structures shielded by a ground
-    metal.
-  - `SG13CMOS5L*.xml`: the same variants for SG13CMOS5L.
+- Use the latest stackups for new models, in
+  [`XML_stackup/latest/IHP/`](XML_stackup/latest/IHP/) (see its README):
+  - `SG13G2_FDTD_300um.xml`: SG13G2, planar passivation.
+  - `SG13G2_FDTD_300um_passicut.xml`: SG13G2, passivation cut at the
+    TopMetal2 "valleys" (closer to measurement in the L6n2 inductor study).
+  - `SG13CMOS5L_FDTD_300um.xml`: SG13CMOS5L.
 
-  A parameterized SG13G2 stackup with `<Variables>` is in
-  [`more_examples/parameterized_XML_stackup/`](more_examples/parameterized_XML_stackup/).
+  Chip height and air height are `<Variables>` (`total_thickness`,
+  `air_thickness`), so one file covers all substrate heights; for structures
+  shielded by a ground metal use `total_thickness = 25`. SUBGND (layer 250)
+  and BACKSIDEGND (layer 251) are PEC sheets where drawn; resistors come from
+  derived layers.
+- The older stackups are in [`XML_stackup/legacy/`](XML_stackup/legacy/),
+  used by the [`workflow/`](workflow/) examples (`SG13G2.xml`,
+  `SG13G2_200um.xml`, `_backsideGND`, `_nosub`, and the same for
+  SG13CMOS5L). There, SUBGND is on layer 210.
 - **gds2openEMS stackups and gds2palace stackups are not interchangeable**,
   even for the same technology. They model e.g. the MIM dielectric
   differently. Never use a gds2palace stackup file with gds2openEMS or the
@@ -141,7 +158,7 @@ count, similar structure), not from scratch:
 | Any number of ports, full S-matrix | [`workflow/run_generic_nport.py`](workflow/run_generic_nport.py) |
 | Inductor, 1-port differential / 2-port | [`workflow/run_inductor_diffport.py`](workflow/run_inductor_diffport.py), [`workflow/run_inductor_2port.py`](workflow/run_inductor_2port.py) |
 | Composite GSG ports | [`workflow/run_line_GSG_complex.py`](workflow/run_line_GSG_complex.py) |
-| MIM capacitor with via array merging | [`workflow/run_rfcmim_2port_full.py`](workflow/run_rfcmim_2port_full.py) |
+| MIM capacitor with via array merging | [`workflow/run_rfcmim_2port_full.py`](workflow/run_rfcmim_2port_full.py); settings for accurate C and loss: [`more_examples/accurate_MIM_modelling/`](more_examples/accurate_MIM_modelling/) |
 | Field dumps | [`workflow/run_line_viaport_fielddump.py`](workflow/run_line_viaport_fielddump.py) |
 | Antenna with far field (NF2FF) | [`workflow/run_dual_dipole.py`](workflow/run_dual_dipole.py) |
 | Inductor compared to measurement | [`more_examples/measured_vs_simulated/more_accurate_models_L6n2/`](more_examples/measured_vs_simulated/more_accurate_models_L6n2/) |
@@ -149,6 +166,11 @@ count, similar structure), not from scratch:
 The examples use the `settings = {}` dictionary; scripts with loose top-level
 variables (the older style) are still supported. Use the dictionary for new
 scripts.
+To convert an older script, run `convert2settings model.py` (writes
+`model_settings.py`, switches a local `modules` folder to the gds2openEMS
+imports; `--engine cpu` or `--engine gpu` also sets the engine, `--gui` shows a side-by-side
+preview first). Its tests are in
+`tests/test_convert2settings.py` (`python -m pytest tests`).
 
 ### Template
 
@@ -163,7 +185,7 @@ from openEMS import openEMS
 from gds2openEMS import *    # stackup_reader, gds_reader, simulation_setup, utilities
 
 gds_filename = "my_layout.gds"    # ASK
-XML_filename = "SG13G2.xml"       # an openEMS stackup, copied next to the script
+XML_filename = utilities.get_stackup_path("SG13G2_FDTD_300um.xml")   # ships with gds2openEMS; or a path to the user's own copy
 
 settings = {}
 settings['preview_only'] = False  # True: show the AppCSXCAD preview and stop
@@ -176,7 +198,7 @@ sim_path = utilities.create_sim_path(script_path, model_basename)
 os.chdir(os.path.dirname(os.path.abspath(__file__)))
 
 settings['unit'] = 1e-6           # GDSII coordinates are in microns
-settings['margin'] = 50           # um, dielectric oversize around the layout
+settings['margin'] = 50           # um, dielectric oversize around the layout (not for dielectrics with a drawn Boundary outline)
 settings['fstart'] = 0            # Hz    # ASK
 settings['fstop'] = 50e9          # Hz    # ASK
 settings['numfreq'] = 401         # output points, free in FDTD
@@ -254,9 +276,11 @@ list):
 | `max_cellsize` | calculated | Maximum cell size, only used if it can't be calculated from `fstop`, `unit` and `cells_per_wavelength` |
 | `merge_polygon_size` | `0` | Via array merging distance in µm, passed to `read_gds()` |
 | `fill_factor_correction` | `False` | Scale the conductivity of merged via arrays by their fill factor |
+| `temperature` | — | Model temperature in °C for materials with temperature coefficients (`TC1`/`TC2`, stackup format 4.0); without it the stackup values are used |
 | `air_around` | `0` | Extra air around the model in addition to `margin`, one value or 6 values |
 | `numThreads` | `0` (automatic) | Force the openEMS thread count |
-| `engine` | none (openEMS default, CPU) | openEMS engine, e.g. `'gpu'` for the GPU engine (needs openEMS built from source after v0.37.0; without the GPU engine openEMS ignores it and runs on the CPU, with a warning) |
+| `engine` | none (openEMS default: the multithreaded SSE engine) | openEMS engine, passed to openEMS as it is: `'gpu'` for the GPU engine, `'cpu'` for the new CPU engine (experimental in openEMS). Both need openEMS built from source after v0.37.0. An openEMS without the engine ignores the value and runs its default engine; gds2openEMS warns about that for `'gpu'` only, so check the openEMS output for `'cpu'`. Current openEMS stops with an error for an unknown engine name. Without this key, current openEMS takes the engine from the environment variable `OPENEMS_ENGINE` (not part of the model hash: unchanged models reuse their results) |
+| `gpu_device` | none (openEMS: the best GPU) | GPU number for the GPU engine, passed to openEMS as `gpu_device`; only passed if the installed openEMS has that option (else a warning, since older openEMS stop on an unknown option) |
 | `resonance_estimation` | `False` | Stop openEMS once the extrapolated S-parameters have converged (`energy_limit` stays the upper limit); see "Resonance estimation" in the user's guide |
 | `field_dumps` | none | An `all_field_dumps()` object, see "Field dumps" in the user's guide |
 | `easyMesh` | `False` | Use the easyMesh4openEMS mesher (separate package) |
@@ -277,7 +301,11 @@ distance; shielded structures can use `PEC`.
 - **In-plane port**: `target_layername`, `direction='x'`, `'-x'`, `'y'` or
   `'-y'`.
 - The sign of `direction` sets the polarity. `port_Z0` is the port reference
-  impedance.
+  impedance. Ports may use different `port_Z0`: `write_snp()` then writes
+  Touchstone 2.0 with a `[Reference]` line (one value per port).
+- A port acts only on the mesh edges inside it. After the xy mesh, a port with
+  no mesh line in x or y gets one (in the plane of a zero-width via port), see
+  `util_meshlines.add_port_mesh_lines()`.
 - **`voltage=0` only skips a port's run if the script builds its excitation
   list with `simulation_ports.all_active_excitations()`**, as the template
   does. Many examples hardcode the list (e.g. `[1]` or `[[1], [2]]`); there,
@@ -287,6 +315,10 @@ distance; shielded structures can use `PEC`.
   file. `run_line_viaport.py` excites only port 1 and copies S11/S21 to
   S22/S12, assuming a symmetric structure: only do that if the structure
   really is symmetric.
+- Several separate polygons on one port layer are the elements of one port, in
+  parallel (e.g. a terminal on several transistor fingers): each gets N·Z0, the
+  port is terminated with Z0, port voltage = mean, current = sum (0.6.7+).
+  Touching polygons are one element. Before 0.6.7 this did not work.
 - Composite ports (e.g. GSG) are made from several ports and combined in the
   script's own post-processing: see `run_line_GSG_complex.py`.
 - Lumped ports add some series inductance. `python scripts/deembed_openEMS.py result.s2p`
@@ -317,11 +349,23 @@ are gone and no correction is possible.
   folder per excitation (port data, field dumps) and the `.sNp` file. If that
   path is too long on Windows (over 200 characters) or can't be created, the
   output goes to an `openEMS` folder in the system TEMP directory instead.
+- `sub-<n>/<model>.xml` is the complete openEMS model (openEMS v0.37.0 and
+  newer): `openEMS <model>.xml` runs it in that folder without Python.
+  Engine, GPU device, thread count and verbosity are openEMS options
+  (`--engine=`, `--gpu-device=`, `--numThreads=`, `--verbose=`), not in the
+  file; `runSimulation()` prints the command with the options it uses.
+  Evaluate such results with `settings['postprocess_only'] = True` (and
+  `no_gui = False`). See "Running a model from the command line" in the
+  user's guide.
 - For unattended runs, set `no_gui = True` and use `python -u`, or the output
   is buffered and a log file stays empty until the end.
 - Run time grows with the cell count and with the number of time steps. Long
   runs come from very small cells (check the smallest z cell, set by the
   thinnest layer used), high-Q resonances, and `PML_8` boundaries.
+  openEMS runs at verbose level 1: per excitation, its output has a
+  statistics block (`Dimensions`, operator and field memory, `Timestep`) and,
+  for the GPU engine, the GPU device list. Read the cell count and timestep
+  there instead of estimating them.
 
 ## 6. Results
 
@@ -365,6 +409,7 @@ These are design decisions that the files can't tell you:
 | Field dump covers the whole layout | Dump layer not read: `layernumbers.extend(field_dumps.dumplayers)` before `read_gds()` |
 | Ripple in the S-parameters | `energy_limit` too high, or boundary reflections |
 | Very slow run | Tiny cells from thin layers or a too fine `refined_cellsize`, or `PML_8` boundaries |
+| One excitation runs forever with "Energy: ~0.00e+00" | That port excites nothing: no mesh edge inside it. Fixed by the port mesh lines (see Ports); with an older version, check the port's position against the mesh lines |
 | "Unused primitive (type: LinPoly)" warnings | Touching polygons on one layer; harmless |
 
 ## 9. Related tools

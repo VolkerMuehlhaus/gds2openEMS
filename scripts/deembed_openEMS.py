@@ -17,7 +17,7 @@
 ########################################################################
 
 # de-embed Empire S-parameter file using port geometry metadata file
-# this removes parasitic port inductance (flat ribbon calculation)
+# this removes parasitic port inductance (formula for a flat strip)
 # 
 # De-embeeding requires port geometry information file "port_information.json" in the same directory.
 # Functionality to create this file was added to openEMS workflow code on 18-Jan-2026.
@@ -34,10 +34,14 @@ import argparse
 
 def flat_strip_inductance(length, width, thickness, unit):
     """
-       Flat Wire Inductor Calculator
-       The original for this equation is by F.E. Terman and can be found in the Radio Engineers Handbook, McGraw-Hill, New York, 1945.
+       Partial self-inductance in H of a flat strip with uniform current, for any ratio of length to width:
+       A. E. Ruehli, "Inductance Calculations in a Complex Integrated Circuit Environment", IBM Journal of Research and
+       Development, vol. 16, no. 5, pp. 470-481, 1972 (strip without thickness; a small one is added to the width).
+       Until December 2026: Terman's formula for a long ribbon, 0.5 + 0.2235*width/length instead of the terms below.
+       It is right for narrow strips only: 3 times too large for width = 10 x length, 80 times for 50 x length.
     """
-    return 2e-7* length * unit * (math.log(2*length/(width+thickness)) + 0.5 + 0.2235*(width+thickness)/length)
+    u = length / (width + thickness)
+    return 2e-7 * length * unit * (math.asinh(u) + u * math.asinh(1/u) + (u**3 + 1 - (1 + u*u)**1.5) / (3*u))
 
 
 
@@ -54,9 +58,14 @@ def port_deembedding (snp_filename, port_info_available, port_info_data):
             length  = port.get("length", None)
             width   = port.get("width", None)
             if (length is not None) and (width is not None) and (portnum is not None):
+                # models built before 22-Dec-2026 have a negative size for ports in -x and -y
+                length, width = abs(length), abs(width)
                 thickness = 0 # Palace ports are 2D sheets with no thickness
                 L = flat_strip_inductance(length, width, thickness, unit)
-                # store into dict for this port number, just in case the port numbers in the file are in wrong sorting order
+                # store into dict for this port number, just in case the port numbers in the file are in wrong sorting order;
+                # a multielement port has one entry per element: the elements are in parallel, so are their inductances
+                if str(portnum) in Lport:
+                    L = 1.0 / (1.0 / Lport[str(portnum)] + 1.0 / L)
                 Lport[str(portnum)]=L
 
         # load SnP data and apply negative series L at each port

@@ -53,13 +53,15 @@ from PySide6.QtWidgets import (
     QTableWidget, QTableWidgetItem, QHeaderView,
     QPushButton, QComboBox, QLineEdit, QPlainTextEdit, QLabel, QFileDialog, QMessageBox,
     QColorDialog, QMenuBar, QInputDialog, QCompleter, QStyledItemDelegate, QStyleFactory,
-    QFrame,
+    QFrame, QGridLayout, QButtonGroup, QDialogButtonBox, QStyle, QToolButton,
+    QStyleOptionButton, QStyleOptionViewItem, QCheckBox,
 )
 from PySide6.QtGui import (
     QColor, QFontMetrics, QKeySequence, QAction, QFontDatabase,
-    QSyntaxHighlighter, QTextCharFormat, QFont,
+    QSyntaxHighlighter, QTextCharFormat, QFont, QShortcut,
+    QPalette, QPixmap, QPainter, QPen, QPolygonF, QIcon,
 )
-from PySide6.QtCore import Qt, QTimer, Signal, QStringListModel, QSettings
+from PySide6.QtCore import Qt, QTimer, Signal, QStringListModel, QSettings, QEvent, QRect, QPointF, QRectF
 
 from gds2openEMS import stackup_reader
 
@@ -102,7 +104,7 @@ MAX_RECENT_FILES = 10
 # Column specs: (attribute, header label, kind)
 # kind in {"text", "computed", "materialtype", "layertype", "materialref",
 #          "operationtype", "operands", "color", "variabletype", "referenceedge",
-#          "dielectricref", "layerref_or_dielectricref", "tableref"}
+#          "dielectricref", "layerref_or_dielectricref", "tableref", "temperatureunit"}
 # ------------------------------------------------------------------
 
 # sentinel shown in the Type combo for "no Type set" (inferred from Value, the XML's own
@@ -112,23 +114,32 @@ MAX_RECENT_FILES = 10
 VARIABLE_TYPE_AUTO_LABEL = "(auto)"
 VARIABLE_TYPE_CHOICES = [VARIABLE_TYPE_AUTO_LABEL, "number", "string"]
 
+# Simulators="..." on <Stackup> (schemaVersion 4.0): the kinds of simulation the reader knows, with the text of
+# their checkbox on the File Description tab
+SIMULATOR_CHECKBOXES = (("FDTD", "FDTD"), ("FEM_EM", "FEM (EM)"), ("FEM_thermal", "FEM (thermal)"))
+
 VARIABLE_COLUMNS = [
     ("Name", "Name", "text"),
     ("Value", "Value", "text"),
     ("Type", "Type", "variabletype"),
     ("ResolvedValue", "Resolved Value", "computed"),
+    ("AllowedValues", "Allowed values (optional)", "text"),     # not an attribute: summary of Min/Max/Step/List, edited in a dialog
+    ("Description", "Description (optional)", "text"),
 ]
 
+# headers on two lines keep the columns narrow
 MATERIAL_COLUMNS = [
     ("Name", "Name", "text"),
     ("Type", "Type", "materialtype"),
     ("Permittivity", "Permittivity", "text"),
-    ("DielectricLossTangent", "Loss Tangent", "text"),
-    ("Conductivity", "Conductivity (S/m)", "text"),
-    ("Rs", "Rs (Ohm/sq)", "text"),
+    ("DielectricLossTangent", "Loss\nTangent", "text"),
+    ("Conductivity", "Conductivity\n(S/m)", "text"),
+    ("Rs", "Rs\n(Ohm/sq)", "text"),
+    ("TemperatureCoefficients", "Temp.\nCoeff.", "text"),   # not an attribute: summary of TC1/TC2/TNom/TMin/TMax, edited in a dialog
     ("Density", "Density", "text"),
-    ("ThermalConductivity", "Thermal Cond.", "text"),
-    ("ThermalConductivityTable", "Thermal Table", "tableref"),
+    # a constant, or a summary for a table or values per direction (ThermalConductivityTable, .xy, .z), edited
+    # in a dialog
+    ("ThermalConductivity", "Thermal Cond.\n(W/m/K)", "text"),
     ("Color", "Color", "color"),
 ]
 
@@ -143,31 +154,58 @@ DIELECTRIC_COLUMNS = [
     ("ResultZmin", "Zmin (resulting)", "computed"),
     ("ResultZmax", "Zmax (resulting)", "computed"),
     ("Boundary", "Optional Boundary (GDS layer #)", "text"),
+    ("BoundaryDatatype", "Boundary datatype (optional)", "text"),
+    ("Priority", "Priority (optional)", "text"),
 ]
 
+# headers on two lines keep the columns narrow
 LAYER_COLUMNS = [
     ("Name", "Name", "text"),
-    ("Layer", "GDSII Layer #", "text"),
+    ("Layer", "GDSII\nLayer #", "text"),
+    ("Datatype", "Datatype\n(optional)", "text"),
+    ("Priority", "Priority\n(optional)", "text"),
     ("Type", "Type", "layertype"),
     ("Material", "Material", "materialref"),
-    ("Reference", "Reference (optional)", "layerref_or_dielectricref"),
-    ("ReferenceEdge", "Ref. Edge", "referenceedge"),
+    ("Reference", "Reference\n(optional)", "layerref_or_dielectricref"),
+    ("ReferenceEdge", "Ref.\nEdge", "referenceedge"),
     ("Zmin", "Zmin", "text"),
     ("Zmax", "Zmax", "text"),
-    ("Thickness", "Thickness (resulting)", "computed"),
-    ("ResultZmin", "Zmin (resulting)", "computed"),
-    ("ResultZmax", "Zmax (resulting)", "computed"),
+    ("Thickness", "Thickness\n(resulting)", "computed"),
+    ("ResultZmin", "Zmin\n(resulting)", "computed"),
+    ("ResultZmax", "Zmax\n(resulting)", "computed"),
 ]
+
+def _layer_gray_fn(element, attr):
+    """Layers tab: Priority has no effect on a sheet layer, gray it (still editable)."""
+    return attr == "Priority" and (element.get("Type") or "").lower() == "sheet"
+
+
+# tooltip of the Priority columns (Dielectric Stack and Layers tabs)
+PRIORITY_TOOLTIP = ("Where volumes overlap, the higher Priority keeps the overlap. A whole number, negative allowed, empty = 0. Orders dielectrics among themselves and conductors/vias among themselves; conductors and vias always win over dielectrics.")
 
 TABLE_COLUMNS = [
     ("Name", "Table name", "text"),
+    ("TemperatureUnit", "Temperature unit", "temperatureunit"),
     ("PointCount", "Number of data points", "computed"),
 ]
 
 POINT_COLUMNS = [
-    ("Temperature", "Temperature (K)", "text"),
+    ("Temperature", "Temperature (K)", "text"),     # the unit follows the selected table, see point_temperature_header()
     ("Value", "Value", "text"),
 ]
+
+# TemperatureUnit of a <Table> (stackup format 4.0) as shown in the editor; without the attribute, kelvin
+TEMPERATURE_UNIT_CHOICES = ["\u00b0C", "K"]
+
+
+def table_temperature_unit(table_element):
+    """"C" or "K": the unit of a <Table>'s point temperatures (kelvin without TemperatureUnit)."""
+    return "C" if (table_element.get("TemperatureUnit") or "").strip().upper() == "C" else "K"
+
+
+def point_temperature_header(table_element):
+    unit = "\u00b0C" if table_element is not None and table_temperature_unit(table_element) == "C" else "K"
+    return f"Temperature ({unit})"
 
 REFERENCE_EDGE_CHOICES = ["Top", "Bottom"]
 
@@ -191,7 +229,7 @@ def _build_variables_list(variable_elements):
     return variables
 
 
-_INT_EXPRESSION_ATTRS = {"Layer", "Boundary"}
+_INT_EXPRESSION_ATTRS = {"Layer", "Boundary", "Datatype", "BoundaryDatatype"}
 
 
 def _resolve_all_expressions(root, variables):
@@ -389,7 +427,7 @@ DERIVED_LAYER_COLUMNS = [
     ("Layer", "Target Layer #", "text"),
     ("Operation", "Operation", "operationtype"),
     ("Oversize", "Oversize", "text"),
-    ("Operands", "Operands (GDSII layer numbers)", "operands"),
+    ("Operands", "Operands (GDSII layers, e.g. 28 or 66/20)", "operands"),
 ]
 
 
@@ -404,10 +442,11 @@ DERIVED_LAYER_COLUMNS = [
 
 _MATERIAL_NOT_APPLICABLE_ATTRS = {
     "CONDUCTOR": {"Permittivity", "DielectricLossTangent", "Rs"},
-    "DIELECTRIC": {"Rs","Conductivity"},
-    "SEMICONDUCTOR": {"Rs"},
+    "DIELECTRIC": {"Rs","Conductivity", "TemperatureCoefficients", *stackup_writer.TEMPERATURE_COEFFICIENT_ATTRIBUTES},
+    "SEMICONDUCTOR": {"Rs", "TemperatureCoefficients", *stackup_writer.TEMPERATURE_COEFFICIENT_ATTRIBUTES},
     "RESISTOR": {"Permittivity", "DielectricLossTangent", "Conductivity",
-                 "Density", "ThermalConductivity", "ThermalConductivityTable"},
+                 "Density", "ThermalConductivity", "ThermalConductivityTable",
+                 *stackup_writer.directional_attribute_names()},
 }
 
 
@@ -607,6 +646,551 @@ class _VariableCompletionDelegate(QStyledItemDelegate):
         return editor
 
 
+# one character: three dots are clipped in a button this narrow
+DIALOG_BUTTON_TEXT = "\u2026"
+
+
+class _DialogButtonDelegate(_VariableCompletionDelegate):
+    """Like _VariableCompletionDelegate, plus a small "..." button drawn at the right end of the cell, for a
+       column whose value can also be edited in a dialog (Materials' Thermal Cond.: direction-dependent values,
+       see DirectionalValueDialog). The cell text stays editable inline as before; a click on the button calls
+       clicked_fn(row). has_button_fn(row) -> bool: rows without a button (e.g. a Resistor material) are drawn
+       and edited as a plain cell.
+    """
+
+    BUTTON_WIDTH = 22
+
+    def __init__(self, variable_names_fn, has_button_fn, clicked_fn, parent=None):
+        super().__init__(variable_names_fn, parent)
+        self.has_button_fn = has_button_fn
+        self.clicked_fn = clicked_fn
+
+    def _button_rect(self, rect):
+        return QRect(rect.right() - self.BUTTON_WIDTH + 1, rect.top() + 1, self.BUTTON_WIDTH - 1, rect.height() - 2)
+
+    def paint(self, painter, option, index):
+        if not self.has_button_fn(index.row()):
+            super().paint(painter, option, index)
+            return
+        text_option = QStyleOptionViewItem(option)
+        text_option.rect = option.rect.adjusted(0, 0, -self.BUTTON_WIDTH, 0)
+        super().paint(painter, text_option, index)
+        button = QStyleOptionButton()
+        button.rect = self._button_rect(option.rect)
+        button.text = DIALOG_BUTTON_TEXT
+        button.state = QStyle.State_Enabled | QStyle.State_Raised
+        style = option.widget.style() if option.widget is not None else QApplication.style()
+        style.drawControl(QStyle.CE_PushButton, button, painter, option.widget)
+
+    def sizeHint(self, option, index):
+        size = super().sizeHint(option, index)
+        if self.has_button_fn(index.row()):
+            size.setWidth(size.width() + self.BUTTON_WIDTH)
+        return size
+
+    def updateEditorGeometry(self, editor, option, index):
+        super().updateEditorGeometry(editor, option, index)
+        if self.has_button_fn(index.row()):
+            editor.setGeometry(option.rect.adjusted(0, 0, -self.BUTTON_WIDTH, 0))
+
+    def editorEvent(self, event, model, option, index):
+        if (self.has_button_fn(index.row())
+                and event.type() in (QEvent.MouseButtonPress, QEvent.MouseButtonRelease, QEvent.MouseButtonDblClick)
+                and self._button_rect(option.rect).contains(event.position().toPoint())):
+            if event.type() == QEvent.MouseButtonRelease:
+                # deferred: the dialog's changes reload the table this event is still being delivered to
+                row = index.row()
+                QTimer.singleShot(0, lambda: self.clicked_fn(row))
+            return True    # the button takes the click: no cell editing starts
+        return super().editorEvent(event, model, option, index)
+
+
+class DirectionalValueDialog(QDialog):
+    """Edits a Material property that can differ between the lateral directions (x and y, the layout plane)
+       and the vertical direction (z, normal to the wafer): "<value_attr>" is the value for all directions,
+       "<value_attr>.xy" and "<value_attr>.z" override it. See XML_stackup_format.md in gds2palace.
+
+       Each direction has one field, for a constant or a table (with table_attr, e.g.
+       ThermalConductivityTable): a number or "="-expression is a constant, a name from the field's list (or
+       any other text that isn't a number) a table, and an "=" expression of a text Variable
+       (is_table_expression_fn) a table too. An empty field shows the value it inherits as placeholder text.
+       Written for any such property; so far only thermal conductivity can be direction-dependent.
+    """
+
+    LATERAL_COLOR = QColor("#1f6fd1")
+    VERTICAL_COLOR = QColor("#d1501f")
+    _SAME, _DIRECTIONAL = 0, 1
+
+    def __init__(self, parent, title, element, value_attr, table_attr=None, unit="",
+                 table_names=(), variable_names=(), is_table_expression_fn=None):
+        super().__init__(parent)
+        self.setWindowTitle(title)
+        self.value_attr = value_attr
+        self.table_attr = table_attr
+        self.table_names = list(table_names) if table_attr else []
+        self.is_table_expression_fn = is_table_expression_fn
+        self.fields = {}      # suffix ("xy", "z", "" = all directions) -> editable combo box
+        # secondary text: the palette's placeholder colour, with its transparency (#AARRGGBB), so it is grey
+        # on a light and on a dark palette
+        self.secondary = self.palette().color(QPalette.PlaceholderText).name(QColor.HexArgb)
+        secondary = self.secondary
+        self.unit = unit
+
+        layout = QVBoxLayout(self)
+        layout.setSpacing(10)
+
+        # mode: a two-part toggle
+        toggle = QHBoxLayout()
+        toggle.setSpacing(0)
+        self.mode_group = QButtonGroup(self)
+        self.same_button = QToolButton()
+        self.directional_button = QToolButton()
+        for mode, button, text, corners in (
+                (self._SAME, self.same_button, "Same in all directions",
+                 "border-top-left-radius: 4px; border-bottom-left-radius: 4px;"),
+                (self._DIRECTIONAL, self.directional_button, "Lateral and vertical",
+                 "border-top-right-radius: 4px; border-bottom-right-radius: 4px; border-left: none;")):
+            button.setText(text)
+            button.setCheckable(True)
+            # explicit text colours too: an inherited dark-mode palette would give light text on light background
+            button.setStyleSheet(
+                "QToolButton { padding: 4px 12px; border: 1px solid #a0a0a0; background: #f4f4f4; color: #202020;"
+                + corners + " } QToolButton:checked { background: #1f6fd1; color: white; border-color: #1f6fd1; }")
+            self.mode_group.addButton(button, mode)
+            toggle.addWidget(button)
+        toggle.addStretch()
+        layout.addLayout(toggle)
+
+        body = QHBoxLayout()
+        body.setSpacing(16)
+        self.picture = QLabel()
+        self.picture.setToolTip("z is normal to the wafer, x and y are the layout axes")
+        body.addWidget(self.picture, 0, Qt.AlignTop)
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(8)
+        grid.setVerticalSpacing(6)
+
+        completions = list(self.table_names) + ["=" + name for name in variable_names]
+        what = 'A number, an "=" expression, or a table from the list' if table_attr else \
+               'A number or an "=" expression'
+        self.row_labels = {}
+        self.unit_labels = {}
+        rows = (("xy", "Lateral (x, y)", self.LATERAL_COLOR), ("z", "Vertical (z)", self.VERTICAL_COLOR),
+                ("", "All directions", None))
+        for row, (suffix, text, color) in enumerate(rows):
+            if suffix == "":
+                self.separator = QFrame()
+                self.separator.setFrameShape(QFrame.HLine)
+                self.separator.setStyleSheet("color: #d0d0d0;")
+                grid.addWidget(self.separator, row, 0, 1, 3)
+                row += 1
+            label = QLabel(text)
+            if color is not None:
+                label.setStyleSheet(f"color: {color.name()}; font-weight: bold;")
+            field = NoScrollComboBox()
+            field.setEditable(True)
+            for name in self.table_names:
+                field.addItem(_table_icon(), name)
+            field.setCurrentIndex(-1)
+            field.setEditText(self._initial_text(element, suffix))
+            completer = QCompleter(completions, field)
+            completer.setCaseSensitivity(Qt.CaseSensitive)
+            completer.setFilterMode(Qt.MatchStartsWith)
+            field.setCompleter(completer)
+            field.setMinimumWidth(170)
+            field.setToolTip(what)
+            field.editTextChanged.connect(lambda _text: self._refresh())
+            unit_label = QLabel(unit)
+            unit_label.setStyleSheet(f"color: {secondary};")
+            grid.addWidget(label, row, 0)
+            grid.addWidget(field, row, 1)
+            grid.addWidget(unit_label, row, 2)
+            self.row_labels[suffix] = label
+            self.fields[suffix] = field
+            self.unit_labels[suffix] = unit_label
+        self.note = QLabel("optional: for empty fields and older stackup readers")
+        self.note.setStyleSheet(f"color: {secondary}; font-size: 8pt;")
+        grid.addWidget(self.note, len(rows) + 1, 1, 1, 2)
+        grid.setRowStretch(len(rows) + 2, 1)
+        body.addLayout(grid)
+        layout.addLayout(body)
+
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+        directional = any(self._text(suffix) for suffix in stackup_reader.DIRECTION_SUFFIXES)
+        (self.directional_button if directional else self.same_button).setChecked(True)
+        self._mode = self.mode_group.checkedId()
+        self.mode_group.idClicked.connect(self._on_mode_clicked)
+        self._refresh()
+
+    def _initial_text(self, element, suffix):
+        attr = f".{suffix}" if suffix else ""
+        if self.table_attr and element.get(self.table_attr + attr):
+            return element.get(self.table_attr + attr)
+        return element.get(self.value_attr + attr, "")
+
+    def _text(self, suffix):
+        return self.fields[suffix].currentText().strip()
+
+    def is_table(self, text):
+        """Whether a field's text names a table: a listed table, an "=" expression of a text Variable, or any
+           other text that is no number (an unknown table name, reported by validation)."""
+        if not self.table_attr or text == "":
+            return False
+        if text in self.table_names:
+            return True
+        if text.startswith("="):
+            return bool(self.is_table_expression_fn and self.is_table_expression_fn(text))
+        return not stackup_writer._is_float(text)
+
+    def _on_mode_clicked(self, mode):
+        if mode == self._SAME and self._mode == self._DIRECTIONAL:
+            filled = [self.row_labels[suffix].text() for suffix in stackup_reader.DIRECTION_SUFFIXES
+                      if self._text(suffix)]
+            if filled:
+                reply = QMessageBox.question(
+                    self, "Same in all directions",
+                    f"Discard the values for {' and '.join(filled)}? Only the \"All directions\" value is kept.",
+                    QMessageBox.Yes | QMessageBox.No)
+                if reply != QMessageBox.Yes:
+                    self.directional_button.setChecked(True)
+                    return
+                for suffix in stackup_reader.DIRECTION_SUFFIXES:
+                    self.fields[suffix].setEditText("")
+        self._mode = mode
+        self._refresh()
+
+    def _refresh(self):
+        directional = self._mode == self._DIRECTIONAL
+        all_directions = self._text("")
+        for suffix, field in self.fields.items():
+            visible = directional or suffix == ""
+            for widget in (self.row_labels[suffix], field, self.unit_labels[suffix]):
+                widget.setVisible(visible)
+            # a table in blue, a constant in the normal text colour; an empty field shows what it inherits
+            field.lineEdit().setStyleSheet(
+                f"color: {self.LATERAL_COLOR.name()};" if self.is_table(self._text(suffix)) else "")
+            if suffix:
+                field.lineEdit().setPlaceholderText(all_directions or "not set")
+        all_label = self.row_labels[""]
+        if directional:
+            all_label.setStyleSheet(f"color: {self.secondary};")
+        else:
+            all_label.setStyleSheet("font-weight: bold;")
+        # with lateral and vertical values, the "All directions" row has an info mark instead of the unit
+        info = "Used for an empty field above, and by stackup readers before 1.11.0" if directional else ""
+        all_unit = self.unit_labels[""]
+        all_unit.setText("\u24d8" if directional else self.unit)
+        all_unit.setStyleSheet(f"color: {self.secondary};" + (" font-size: 11pt;" if directional else ""))
+        for widget in (all_label, all_unit):
+            widget.setToolTip(info)
+        self.separator.setVisible(directional)
+        self.note.setVisible(directional)
+        self.picture.setPixmap(_direction_picture(
+            self.LATERAL_COLOR, self.VERTICAL_COLOR if directional else self.LATERAL_COLOR,
+            self.devicePixelRatioF()))
+        self.adjustSize()
+
+    def changes(self):
+        """{attribute: value} for every attribute this dialog controls; "" means remove the attribute."""
+        result = {}
+        directional = self._mode == self._DIRECTIONAL
+        for suffix in ("xy", "z", ""):
+            text = self._text(suffix) if (directional or suffix == "") else ""
+            dotted = f".{suffix}" if suffix else ""
+            table = self.is_table(text)
+            result[self.value_attr + dotted] = "" if table else text
+            if self.table_attr:
+                result[self.table_attr + dotted] = text if table else ""
+        return result
+
+    def apply(self, element):
+        """Writes the dialog's values into element. Returns True if anything changed."""
+        changed = False
+        for attr, value in self.changes().items():
+            if value == "":
+                if attr in element.attrib:
+                    del element.attrib[attr]
+                    changed = True
+            elif element.get(attr) != value:
+                element.set(attr, value)
+                changed = True
+        return changed
+
+
+def _arrow(painter, start, end, color):
+    """A line from start to end with a filled arrow head at end."""
+    painter.setPen(QPen(color, 2.0))
+    painter.drawLine(start, end)
+    d = end - start
+    length = (d.x() ** 2 + d.y() ** 2) ** 0.5
+    along = QPointF(d.x() / length, d.y() / length)
+    across = QPointF(-along.y(), along.x())
+    painter.setBrush(color)
+    painter.setPen(Qt.NoPen)
+    painter.drawPolygon(QPolygonF([end, end - along * 7 + across * 3.5, end - along * 7 - across * 3.5]))
+
+
+def _direction_picture(lateral_color, vertical_color, scale=1.0):
+    """Small cross-section of a layer with the lateral (x, y) and vertical (z) directions as arrows."""
+    width, height = 120, 92
+    pixmap = QPixmap(int(width * scale * 2), int(height * scale * 2))
+    pixmap.setDevicePixelRatio(scale * 2)
+    pixmap.fill(Qt.transparent)
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.Antialiasing)
+    slab = QRectF(8, 30, 104, 34)
+    painter.setPen(QPen(QColor("#b08040"), 1))
+    painter.setBrush(QColor("#f6dfb8"))
+    painter.drawRect(slab)
+    center = slab.center().y()
+    _arrow(painter, QPointF(60, center), QPointF(16, center), lateral_color)
+    _arrow(painter, QPointF(60, center), QPointF(104, center), lateral_color)
+    _arrow(painter, QPointF(60, center), QPointF(60, 8), vertical_color)
+    _arrow(painter, QPointF(60, center), QPointF(60, 86), vertical_color)
+    font = QFont()
+    font.setPointSize(8)
+    font.setBold(True)
+    painter.setFont(font)
+    painter.setPen(lateral_color)
+    painter.drawText(QRectF(8, 64, 50, 18), Qt.AlignLeft | Qt.AlignVCenter, "x, y")
+    painter.setPen(vertical_color)
+    painter.drawText(QRectF(66, 6, 30, 18), Qt.AlignLeft | Qt.AlignVCenter, "z")
+    painter.end()
+    return pixmap
+
+
+def _table_icon():
+    """Small curve icon for a table in a value field's list."""
+    pixmap = QPixmap(32, 32)
+    pixmap.fill(Qt.transparent)
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.Antialiasing)
+    painter.setPen(QPen(DirectionalValueDialog.LATERAL_COLOR, 3))
+    painter.drawPolyline(QPolygonF([QPointF(3, 26), QPointF(12, 14), QPointF(20, 18), QPointF(29, 6)]))
+    painter.end()
+    return QIcon(pixmap)
+
+def _segmented_toggle(labels):
+    """A two- or three-part toggle (as in DirectionalValueDialog): (layout, button group, buttons). The button ids
+       are the label indices."""
+    layout = QHBoxLayout()
+    layout.setSpacing(0)
+    group = QButtonGroup()
+    buttons = []
+    for i, text in enumerate(labels):
+        button = QToolButton()
+        button.setText(text)
+        button.setCheckable(True)
+        corners = ("border-top-left-radius: 4px; border-bottom-left-radius: 4px;" if i == 0 else "") + \
+                  ("border-top-right-radius: 4px; border-bottom-right-radius: 4px;" if i == len(labels) - 1 else "") + \
+                  ("border-left: none;" if i > 0 else "")
+        # explicit text colours too: an inherited dark-mode palette would give light text on light background
+        button.setStyleSheet(
+            "QToolButton { padding: 4px 12px; border: 1px solid #a0a0a0; background: #f4f4f4; color: #202020;"
+            + corners + " } QToolButton:checked { background: #1f6fd1; color: white; border-color: #1f6fd1; }")
+        group.addButton(button, i)
+        layout.addWidget(button)
+        buttons.append(button)
+    layout.addStretch()
+    return layout, group, buttons
+
+
+class AllowedValuesDialog(QDialog):
+    """Allowed values of a <Variable>: any value, a range (Min, Max, Step) or a list (List, "a;b;c"). Min and
+       Max may be "=" expressions of other variables. A value or an override outside them stops the model setup
+       with an error; Step is only used for spin boxes and sweeps. See XML_stackup_format.md in gds2palace."""
+
+    ANY, RANGE, LIST = 0, 1, 2
+
+    def __init__(self, parent, element, variable_names=()):
+        super().__init__(parent)
+        self.setWindowTitle(f'Allowed values: variable "{element.get("Name", "")}"')
+        secondary = self.palette().color(QPalette.PlaceholderText).name(QColor.HexArgb)
+        layout = QVBoxLayout(self)
+        layout.setSpacing(10)
+        toggle, self.mode_group, (self.any_button, self.range_button, self.list_button) = \
+            _segmented_toggle(["Any value", "Range", "List"])
+        self.mode_group.setParent(self)
+        layout.addLayout(toggle)
+
+        completions = ["=" + name for name in variable_names if name != element.get("Name")]
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(8)
+        self.fields = {}
+        rows = (("Min", "Min", "optional: lowest allowed value, or an \"=\" expression"),
+                ("Max", "Max", "optional: highest allowed value, or an \"=\" expression"),
+                ("Step", "Step", "optional: for spin boxes and sweeps, not checked"),
+                ("List", "Values", "the allowed values, separated by ;  e.g. 200; 300; 750"))
+        self.row_widgets = {}
+        for row, (attr, label_text, hint_text) in enumerate(rows):
+            label = QLabel(label_text)
+            edit = QLineEdit(element.get(attr, ""))
+            edit.setMinimumWidth(220)
+            completer = QCompleter(completions, edit)
+            completer.setCaseSensitivity(Qt.CaseSensitive)
+            completer.setFilterMode(Qt.MatchStartsWith)
+            edit.setCompleter(completer)
+            hint = QLabel(hint_text)
+            hint.setStyleSheet(f"color: {secondary};")
+            grid.addWidget(label, row, 0)
+            grid.addWidget(edit, row, 1)
+            grid.addWidget(hint, row, 2)
+            self.fields[attr] = edit
+            self.row_widgets[attr] = (label, edit, hint)
+        layout.addLayout(grid)
+
+        self.note = QLabel("All optional. A value from the file or an override outside these stops the model setup.")
+        self.note.setStyleSheet(f"color: {secondary};")
+        layout.addWidget(self.note)
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+        if element.get("List"):
+            mode = self.LIST
+        elif any(element.get(a) for a in ("Min", "Max", "Step")):
+            mode = self.RANGE
+        else:
+            mode = self.ANY
+        self.mode_group.button(mode).setChecked(True)
+        self.mode_group.idClicked.connect(lambda _id: self._refresh())
+        self._refresh()
+
+    def mode(self):
+        return self.mode_group.checkedId()
+
+    def _refresh(self):
+        visible = {"Min": self.mode() == self.RANGE, "Max": self.mode() == self.RANGE,
+                   "Step": self.mode() == self.RANGE, "List": self.mode() == self.LIST}
+        for attr, widgets in self.row_widgets.items():
+            for widget in widgets:
+                widget.setVisible(visible[attr])
+        self.note.setVisible(self.mode() != self.ANY)
+        self.adjustSize()
+
+    def changes(self):
+        """{attribute: value} for Min/Max/Step/List; "" means remove the attribute."""
+        result = {attr: "" for attr in ("Min", "Max", "Step", "List")}
+        if self.mode() == self.RANGE:
+            for attr in ("Min", "Max", "Step"):
+                result[attr] = self.fields[attr].text().strip()
+        elif self.mode() == self.LIST:
+            options = [o.strip() for o in self.fields["List"].text().split(";") if o.strip()]
+            result["List"] = ";".join(options)
+        return result
+
+    def apply(self, element):
+        """Writes the dialog's values into element. Returns True if anything changed."""
+        changed = False
+        for attr, value in self.changes().items():
+            if value == "":
+                if attr in element.attrib:
+                    del element.attrib[attr]
+                    changed = True
+            elif element.get(attr) != value:
+                element.set(attr, value)
+                changed = True
+        return changed
+
+
+class TemperatureCoefficientsDialog(QDialog):
+    """Temperature coefficients of a Conductor or Resistor <Material> (schemaVersion 4.0), as in SPICE:
+       R(T) = R(TNom) * (1 + TC1*(T-TNom) + TC2*(T-TNom)^2), temperatures in degC, TMin..TMax the valid range of
+       the data. Rs scales with that factor, Conductivity with its inverse. See XML_stackup_format.md in
+       gds2palace."""
+
+    ROWS = (("TC1", "TC1", "1/K, linear coefficient"),
+            ("TC2", "TC2", "1/K\u00b2, quadratic coefficient (optional)"),
+            ("TNom", "TNom", "\u00b0C, the temperature of Conductivity and Rs"),
+            ("TMin", "TMin", "\u00b0C, lowest temperature of the valid range"),
+            ("TMax", "TMax", "\u00b0C, highest temperature of the valid range"))
+
+    def __init__(self, parent, element, variable_names=()):
+        super().__init__(parent)
+        self.element_name = element.get("Name", "")
+        self.variable_names = list(variable_names)
+        self.setWindowTitle(f'Temperature coefficients: material "{self.element_name}"')
+        secondary = self.palette().color(QPalette.PlaceholderText).name(QColor.HexArgb)
+        layout = QVBoxLayout(self)
+        layout.setSpacing(10)
+
+        formula = QLabel("R(T) = R(TNom) \u00b7 (1 + TC1 \u00b7 \u0394T + TC2 \u00b7 \u0394T\u00b2),  "
+                         "\u0394T = T \u2212 TNom")
+        layout.addWidget(formula)
+
+        completions = ["=" + name for name in self.variable_names]
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(8)
+        self.fields = {}
+        for row, (attr, label_text, hint_text) in enumerate(self.ROWS):
+            edit = QLineEdit(element.get(attr, ""))
+            edit.setMinimumWidth(160)
+            completer = QCompleter(completions, edit)
+            completer.setCaseSensitivity(Qt.CaseSensitive)
+            completer.setFilterMode(Qt.MatchStartsWith)
+            edit.setCompleter(completer)
+            edit.textChanged.connect(self._refresh)
+            hint = QLabel(hint_text)
+            hint.setStyleSheet(f"color: {secondary};")
+            grid.addWidget(QLabel(label_text), row, 0)
+            grid.addWidget(edit, row, 1)
+            grid.addWidget(hint, row, 2)
+            self.fields[attr] = edit
+        layout.addLayout(grid)
+
+        note = QLabel("All empty: Conductivity and Rs don't change with temperature. With TC1 or TC2, TNom, TMin "
+                      "and TMax are needed. An EM model set up at another temperature uses them; outside TMin..TMax "
+                      "it warns.")
+        note.setWordWrap(True)
+        note.setStyleSheet(f"color: {secondary};")
+        layout.addWidget(note)
+        self.problem_label = QLabel("")
+        self.problem_label.setWordWrap(True)
+        self.problem_label.setStyleSheet("color: #c00000;")
+        layout.addWidget(self.problem_label)
+
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+        self._refresh()
+
+    def changes(self):
+        """{attribute: value} for TC1/TC2/TNom/TMin/TMax; "" means remove the attribute."""
+        return {attr: edit.text().strip() for attr, edit in self.fields.items()}
+
+    def problems(self):
+        """What the file check would report for these values (the dialog still accepts them)."""
+        probe = ET.Element("Material", {"Name": self.element_name})
+        for attr, value in self.changes().items():
+            if value:
+                probe.set(attr, value)
+        return stackup_writer._temperature_coefficient_problems(probe, self.element_name, set(self.variable_names))
+
+    def _refresh(self):
+        problems = self.problems()
+        self.problem_label.setText(problems[0] if problems else "")
+        self.problem_label.setVisible(bool(problems))
+
+    def apply(self, element):
+        """Writes the dialog's values into element. Returns True if anything changed."""
+        changed = False
+        for attr, value in self.changes().items():
+            if value == "":
+                if attr in element.attrib:
+                    del element.attrib[attr]
+                    changed = True
+            elif element.get(attr) != value:
+                element.set(attr, value)
+                changed = True
+        return changed
+
+
 # ------------------------------------------------------------------
 # Generic table editor for one XML element type (Material / Dielectric / Layer)
 # ------------------------------------------------------------------
@@ -628,7 +1212,8 @@ class ElementTableEditor(QWidget):
                  pre_set_attr_fn=None, reference_choices_fn=None,
                  header_tooltips=None, operand_lookup_fn=None, variable_names_fn=None,
                  invalid_fn=None, table_choices_fn=None, reorder_fn=None,
-                 descending_attrs=frozenset()):
+                 descending_attrs=frozenset(), directional_columns=frozenset(),
+                 directional_summary_fn=None, directional_dialog_fn=None):
         """container_fn(root) -> list[Element]: fetches the current rows to display,
            re-called by reload() so the editor can refresh itself after any structural
            change (add/remove/move) without the caller having to re-fetch and hand
@@ -697,6 +1282,14 @@ class ElementTableEditor(QWidget):
              topmost layer lands at the top of the list) - every other numeric
              column sorts smallest-first. A row whose value can't be parsed as a
              number always sorts last, regardless of direction.
+           directional_columns: attributes of "text"/"tableref" columns that get a
+             "..." button opening directional_dialog_fn(element, attr) - a dialog, e.g. for
+             values that can differ by direction (Materials: thermal conductivity, see
+             DirectionalValueDialog) or for several attributes summarized in one column
+             (Variables: allowed values, Materials: temperature coefficients). directional_summary_fn(element, attr) -> None for
+             a row with the same value in all directions (the cell works as before),
+             else (summary text, tooltip): the cell then shows that summary, read-only,
+             and is edited in the dialog (button or double-click).
         """
         super().__init__()
         self.columns = columns
@@ -721,6 +1314,9 @@ class ElementTableEditor(QWidget):
         self.pre_set_attr_fn = pre_set_attr_fn
         self.reorder_fn = reorder_fn
         self.descending_attrs = descending_attrs
+        self.directional_columns = directional_columns
+        self.directional_summary_fn = directional_summary_fn
+        self.directional_dialog_fn = directional_dialog_fn
 
         self.root = None
         self.row_elements = []
@@ -769,9 +1365,18 @@ class ElementTableEditor(QWidget):
             # kept as an attribute (not just a local) so the delegate - which the table only
             # holds a Qt-level reference to - isn't garbage-collected on the Python side
             self._completion_delegate = _VariableCompletionDelegate(variable_names_fn, self.table)
-            for col, (_attr, _header, kind) in enumerate(columns):
-                if kind == "text":
+            self._button_delegates = []
+            for col, (attr, _header, kind) in enumerate(columns):
+                if kind == "text" and attr in directional_columns:
+                    delegate = _DialogButtonDelegate(
+                        variable_names_fn, lambda row, a=attr: self._has_dialog_button(row, a),
+                        lambda row, a=attr: self._open_directional_dialog(row, a), self.table)
+                    self._button_delegates.append(delegate)
+                    self.table.setItemDelegateForColumn(col, delegate)
+                elif kind == "text":
                     self.table.setItemDelegateForColumn(col, self._completion_delegate)
+        if directional_columns:
+            self.table.cellDoubleClicked.connect(self._on_cell_double_clicked)
 
         layout.addWidget(self.table)
 
@@ -827,6 +1432,15 @@ class ElementTableEditor(QWidget):
                 not_applicable = bool(self.not_applicable_fn and self.not_applicable_fn(element, attr))
                 blank = not_applicable or bool(self.blank_if_default_fn and self.blank_if_default_fn(element, attr, value))
                 item = QTableWidgetItem("" if blank else value)
+                summary = None if not_applicable else self._directional_summary(element, attr)
+                if summary is not None:
+                    # direction-dependent: a summary, edited in the dialog
+                    item = QTableWidgetItem(summary[0])
+                    item.setToolTip(summary[1])
+                    item.setFlags(item.flags() & ~Qt.ItemIsEditable)
+                    font = item.font()
+                    font.setItalic(True)
+                    item.setFont(font)
                 if not_applicable:
                     item.setFlags(item.flags() & ~Qt.ItemIsEditable)
                     item.setBackground(self._GRAY)
@@ -849,6 +1463,10 @@ class ElementTableEditor(QWidget):
             elif kind in ("materialtype", "layertype", "operationtype", "referenceedge"):
                 choices = REFERENCE_EDGE_CHOICES if kind == "referenceedge" else self.type_choices
                 self._make_combo_cell(row, col, element, attr, value, choices, editable=False)
+            elif kind == "temperatureunit":
+                shown = "\u00b0C" if (value or "").strip().upper() == "C" else "K"
+                self._make_combo_cell(row, col, element, attr, shown, TEMPERATURE_UNIT_CHOICES, editable=False,
+                                       value_out_fn=lambda text: "C" if text == "\u00b0C" else "")
             elif kind == "variabletype":
                 self._make_combo_cell(row, col, element, attr, value or VARIABLE_TYPE_AUTO_LABEL,
                                        self.type_choices, editable=False,
@@ -862,10 +1480,15 @@ class ElementTableEditor(QWidget):
                                        value_out_fn=lambda text: "" if text == REFERENCE_NONE_LABEL else text)
             elif kind == "tableref":
                 not_applicable = bool(self.not_applicable_fn and self.not_applicable_fn(element, attr))
+                summary = None if not_applicable else self._directional_summary(element, attr)
+                if summary is not None:
+                    self._make_summary_cell(row, col, element, attr, summary)
+                    continue
                 choices = [REFERENCE_NONE_LABEL] + (self.table_choices_fn() if self.table_choices_fn else [])
                 self._make_combo_cell(row, col, element, attr, value or REFERENCE_NONE_LABEL, choices, editable=True,
                                        value_out_fn=lambda text: "" if text == REFERENCE_NONE_LABEL else text,
-                                       enabled=not not_applicable)
+                                       enabled=not not_applicable,
+                                       dialog_button=attr in self.directional_columns and not not_applicable)
             elif kind == "operands":
                 operand_numbers = stackup_writer.get_operand_layers(element)
                 item = QTableWidgetItem(", ".join(operand_numbers))
@@ -874,7 +1497,8 @@ class ElementTableEditor(QWidget):
                     item.setToolTip(", ".join(lookup.get(num, num) for num in operand_numbers))
                 self.table.setItem(row, col, item)
 
-    def _make_combo_cell(self, row, col, element, attr, value, choices, editable, value_out_fn=None, enabled=True):
+    def _make_combo_cell(self, row, col, element, attr, value, choices, editable, value_out_fn=None, enabled=True,
+                         dialog_button=False):
         combo = NoScrollComboBox()
         combo.setEditable(editable)
         combo.setEnabled(enabled)
@@ -889,7 +1513,61 @@ class ElementTableEditor(QWidget):
             self._set_attr(el, a, value_out_fn(text) if value_out_fn else text)
 
         combo.currentTextChanged.connect(_emit)
-        self.table.setCellWidget(row, col, combo)
+        if dialog_button:
+            self.table.setCellWidget(row, col, self._with_dialog_button(combo, element, attr))
+        else:
+            self.table.setCellWidget(row, col, combo)
+
+    # ---------- direction-dependent values (directional_columns) ----------
+
+    def _directional_summary(self, element, attr):
+        if attr not in self.directional_columns or self.directional_summary_fn is None:
+            return None
+        return self.directional_summary_fn(element, attr)
+
+    def _has_dialog_button(self, row, attr):
+        if row >= len(self.row_elements):
+            return False
+        element = self.row_elements[row]
+        return not (self.not_applicable_fn and self.not_applicable_fn(element, attr))
+
+    def _with_dialog_button(self, widget, element, attr):
+        """widget with a "..." button on its right that opens the direction dialog for element."""
+        cell = QWidget()
+        cell_layout = QHBoxLayout(cell)
+        cell_layout.setContentsMargins(0, 0, 0, 0)
+        cell_layout.setSpacing(1)
+        cell_layout.addWidget(widget, 1)
+        button = QPushButton(DIALOG_BUTTON_TEXT)
+        button.setAutoDefault(False)
+        button.setFixedWidth(_DialogButtonDelegate.BUTTON_WIDTH)
+        button.setToolTip("Values per direction: lateral (x, y) and vertical (z)")
+        button.clicked.connect(lambda _checked=False, el=element, a=attr: self._open_directional_dialog_for(el, a))
+        cell_layout.addWidget(button)
+        return cell
+
+    def _make_summary_cell(self, row, col, element, attr, summary):
+        label = QLabel(summary[0])
+        label.setToolTip(summary[1])
+        font = label.font()
+        font.setItalic(True)
+        label.setFont(font)
+        label.setContentsMargins(3, 0, 0, 0)
+        self.table.setCellWidget(row, col, self._with_dialog_button(label, element, attr))
+
+    def _open_directional_dialog(self, row, attr):
+        if row < len(self.row_elements):
+            self._open_directional_dialog_for(self.row_elements[row], attr)
+
+    def _open_directional_dialog_for(self, element, attr):
+        if self.directional_dialog_fn is not None and not self._loading:
+            self.directional_dialog_fn(element, attr)
+
+    def _on_cell_double_clicked(self, row, col):
+        # a direction-dependent cell is read-only: a double-click opens the dialog instead
+        attr = self.columns[col][0]
+        if row < len(self.row_elements) and self._directional_summary(self.row_elements[row], attr) is not None:
+            self._open_directional_dialog(row, attr)
 
     def _make_color_cell(self, row, col, element, attr, value):
         button = QPushButton(("#" + value) if value else "(choose)")
@@ -1098,6 +1776,12 @@ class StackupPreviewWindow(QWidget):
         layout.addWidget(vector_widget)
         self.setLayout(layout)
 
+        # Ctrl+C copies the stackup cross-section to the clipboard as an image -
+        # window-scoped (default QShortcut context) so it fires regardless of which
+        # child widget currently has focus
+        QShortcut(QKeySequence.Copy, self).activated.connect(
+            lambda: QApplication.clipboard().setPixmap(vector_widget.grab()))
+
     def closeEvent(self, event):
         event.ignore()
         self.hide()
@@ -1278,6 +1962,14 @@ class StackupEditorWindow(QDialog):
             reload_on_attr_change={"Value", "Type"},
             variable_names_fn=self._variable_names,
             invalid_fn=self._is_invalid_field,
+            header_tooltips={
+                "AllowedValues": "Min/Max (with Step) or a list of values. A value or an override outside them stops "
+                                 "the model setup. Double-click or \u2026 to edit.",
+                "Description": "Help text, e.g. the unit",
+            },
+            directional_columns=frozenset({"AllowedValues"}),
+            directional_summary_fn=self._allowed_values_summary,
+            directional_dialog_fn=self._edit_allowed_values,
         )
 
         variables_tab = QWidget()
@@ -1300,16 +1992,26 @@ class StackupEditorWindow(QDialog):
             strip_fn=_strip_not_applicable_material_attrs,
             not_applicable_fn=_material_not_applicable,
             blank_if_default_fn=_material_blank_if_default,
-            reload_on_attr_change={"Type"},
-            pre_set_attr_fn=self._handle_material_name_change,
+            # a typed table name turns the thermal cell into a summary
+            reload_on_attr_change={"Type", "ThermalConductivity"},
+            pre_set_attr_fn=self._material_pre_set_attr,
             header_tooltips={
-                attr: "Numeric value, or \"=expression\" referencing a Variable"
-                for attr in ("Permittivity", "DielectricLossTangent", "Conductivity", "Rs",
-                             "Density", "ThermalConductivity")
+                **{attr: "Numeric value, or \"=expression\" referencing a Variable"
+                   for attr in ("Permittivity", "DielectricLossTangent", "Conductivity", "Rs",
+                                "Density", "ThermalConductivity")},
+                "TemperatureCoefficients": "Optional, Conductor and Resistor materials: how Conductivity and Rs "
+                                           "change with temperature (TC1, TC2, valid range). Double-click or "
+                                           "\u2026 to edit.",
+                "ThermalConductivity": "Thermal conductivity for thermal simulation: a number, an \"=expression\" "
+                                       "or the name of a table from the Thermal Tables tab. \u2026 for a table or "
+                                       "values per direction (lateral, vertical).",
             },
             table_choices_fn=self._table_names,
             variable_names_fn=self._variable_names,
             invalid_fn=self._is_invalid_field,
+            directional_columns=frozenset({"ThermalConductivity", "TemperatureCoefficients"}),
+            directional_summary_fn=self._material_dialog_summary,
+            directional_dialog_fn=self._edit_material_dialog,
         )
 
         self.dielectrics_editor = ElementTableEditor(
@@ -1332,6 +2034,8 @@ class StackupEditorWindow(QDialog):
                 "Zmin": "Absolute position, or offset from Reference if set - or \"=expression\" referencing a Variable",
                 "Zmax": "Absolute position, or offset from Reference if set - or \"=expression\" referencing a Variable",
                 "Thickness": "Numeric value, or \"=expression\" referencing a Variable",
+                "Priority": PRIORITY_TOOLTIP,
+                "BoundaryDatatype": "GDS datatype of the Boundary layer. Empty: the datatypes set for the model.",
             },
             variable_names_fn=self._variable_names,
             invalid_fn=self._is_invalid_field,
@@ -1351,9 +2055,14 @@ class StackupEditorWindow(QDialog):
             # Thickness/ResultZmin/ResultZmax are derived from these - must live-refresh
             reload_on_attr_change={"Zmin", "Zmax", "Reference", "ReferenceEdge"},
             pre_set_attr_fn=self._handle_layer_name_change,
+            gray_fn=_layer_gray_fn,
             header_tooltips={
                 "Zmin": "Absolute position, or offset from Reference if set - or \"=expression\" referencing a Variable",
                 "Zmax": "Absolute position, or offset from Reference if set - or \"=expression\" referencing a Variable",
+                "Priority": PRIORITY_TOOLTIP + " No effect on a sheet (gray).",
+                "Datatype": "GDS datatype this layer is read from. Empty: the datatypes set for the model "
+                            "(purposelist in the model script, normally 0). With a Datatype, two layers can "
+                            "use the same GDSII layer number.",
             },
             variable_names_fn=self._variable_names,
             invalid_fn=self._is_invalid_field,
@@ -1409,6 +2118,9 @@ class StackupEditorWindow(QDialog):
             default_attrs_fn=self._default_table_attrs,
             on_changed=self._on_tables_changed,
             compute_fn=_compute_table_point_counts,
+            pre_set_attr_fn=self._table_pre_set_attr,
+            header_tooltips={"TemperatureUnit": "The unit of this table's point temperatures. Tables from older "
+                                                "files, without a unit, are in K."},
             variable_names_fn=self._variable_names,
             invalid_fn=self._is_invalid_field,
         )
@@ -1437,9 +2149,10 @@ class StackupEditorWindow(QDialog):
         tables_tab = QWidget()
         tables_layout = QVBoxLayout()
         tables_hint = QLabel(
-            "Named temperature/thermal-conductivity lookup tables, referenced from a "
-            "Material's \"Thermal Table\" column. Select a table below to view/edit its "
-            "points. Points are sorted by Temperature automatically when the file is saved.")
+            "Named temperature/thermal-conductivity lookup tables, used by typing a table's "
+            "name into a Material's \"Thermal Cond.\" cell. Select a table below to view/edit its "
+            "points. Each table has its own temperature unit, \u00b0C or K. Points are sorted by "
+            "Temperature automatically when the file is saved.")
         tables_hint.setWordWrap(True)
         tables_layout.addWidget(tables_hint)
         tables_layout.addWidget(QLabel("Tables:"))
@@ -1459,6 +2172,22 @@ class StackupEditorWindow(QDialog):
         self.description_edit = _CommitOnFocusOutTextEdit()
         self.description_edit.editingFinished.connect(self._on_description_edited)
         description_layout.addWidget(self.description_edit)
+        simulators_row = QHBoxLayout()
+        simulators_label = QLabel("Made for simulators:")
+        simulators_tooltip = ("Optional, saved as Simulators=\"...\" on <Stackup>: FDTD (openEMS), FEM (EM) for "
+                              "Palace and Elmer EM models, FEM (thermal) for thermal models. Setting up a model of a "
+                              "kind that isn't ticked prints a warning. None ticked: the file doesn't say.")
+        simulators_label.setToolTip(simulators_tooltip)
+        simulators_row.addWidget(simulators_label)
+        self.simulator_checkboxes = {}
+        for name, text in SIMULATOR_CHECKBOXES:
+            checkbox = QCheckBox(text)
+            checkbox.setToolTip(simulators_tooltip)
+            checkbox.toggled.connect(self._on_simulators_toggled)
+            simulators_row.addWidget(checkbox)
+            self.simulator_checkboxes[name] = checkbox
+        simulators_row.addStretch()
+        description_layout.addLayout(simulators_row)
         description_tab.setLayout(description_layout)
 
         xml_preview_tab = QWidget()
@@ -1878,12 +2607,54 @@ class StackupEditorWindow(QDialog):
             # Material where "just pick the first material" is a harmless stand-in
         }
 
+    def _new_table_temperature_unit(self):
+        """The unit of a new table: the calling window's temperature unit preference (setupEM, setupThermal),
+        else degC."""
+        preference = getattr(self.MainWindow, "temperature_unit", None)
+        unit = preference() if callable(preference) else None
+        return unit if unit in ("C", "K") else "C"
+
     def _default_table_attrs(self):
-        return {
+        attrs = {
             "Name": _unique_name(self._table_names(), "NewTable"),
             # Points deliberately left for the user to add - same reasoning as
             # DerivedLayer's Operands above: no sensible default curve to start from
         }
+        # kelvin is what a table without the attribute is in: no attribute, readable by older readers too
+        if self._new_table_temperature_unit() == "C":
+            attrs["TemperatureUnit"] = "C"
+        return attrs
+
+    def _table_pre_set_attr(self, element, attr, new_value):
+        """pre_set_attr_fn of the Tables editor: a new TemperatureUnit can convert the point temperatures, so the
+           table keeps its meaning, or keep the numbers (for a table typed in the wrong unit)."""
+        if attr != "TemperatureUnit":
+            return False
+        old_unit = table_temperature_unit(element)
+        new_unit = "C" if new_value.strip().upper() == "C" else "K"
+        if new_unit == old_unit:
+            return False
+        numeric = [p for p in element.findall("Point") if stackup_writer._is_float(p.get("Temperature", ""))]
+        if numeric:
+            names = {"C": "\u00b0C", "K": "K"}
+            expressions = len(element.findall("Point")) - len(numeric)
+            text = (f"Convert the temperatures of the {len(numeric)} points from {names[old_unit]} to "
+                    f"{names[new_unit]}, so the table keeps its meaning (e.g. 298.15 K = 25 \u00b0C)?\n\n"
+                    f"No: keep the numbers, only the unit changes.")
+            if expressions:
+                text += ("\n\nA point with an \"=\" expression is not converted." if expressions == 1 else
+                         f"\n\n{expressions} points with an \"=\" expression are not converted.")
+            reply = QMessageBox.question(self, "Temperature unit", text, QMessageBox.Yes | QMessageBox.No,
+                                         QMessageBox.Yes)
+            if reply == QMessageBox.Yes:
+                offset = 273.15 if new_unit == "C" else -273.15
+                for point in numeric:
+                    point.set("Temperature", f'{round(float(point.get("Temperature")) - offset, 9):.12g}')
+        if new_unit == "C":
+            element.set("TemperatureUnit", "C")
+        else:
+            element.attrib.pop("TemperatureUnit", None)
+        return True
 
     def _default_point_attrs(self):
         # avoid colliding with the currently-shown table's existing Temperatures - a
@@ -1895,7 +2666,8 @@ class StackupEditorWindow(QDialog):
                 existing.append(float(el.get("Temperature")))
             except (TypeError, ValueError):
                 pass
-        next_temperature = max(existing) + 10 if existing else 25
+        first = 25 if self.points_editor.root is None or table_temperature_unit(self.points_editor.root) == "C" else 300
+        next_temperature = max(existing) + 10 if existing else first
         return {"Temperature": f"{next_temperature:g}", "Value": "0"}
 
     def _next_free_target_layer(self):
@@ -1982,6 +2754,124 @@ class StackupEditorWindow(QDialog):
         if self.tree is None:
             return []
         return [t.get("Name") for t in self._tables_container(self.tree.getroot()) if t.get("Name")]
+
+    def _thermal_summary(self, element):
+        """Materials tab, Thermal Cond. cell of a material with a table or values per direction (any
+           ThermalConductivityTable, ThermalConductivity.xy/.z or ThermalConductivityTable.xy/.z): (summary, tooltip),
+           e.g. ("0.9 \u00b7 z 0.3", ...) or ("table k_Si", ...). None for a plain constant: an editable cell."""
+        directional = any(element.get(a) for a in stackup_writer.directional_attribute_names())
+        if not directional and not element.get("ThermalConductivityTable"):
+            return None
+
+        def value(suffix=""):
+            dotted = f".{suffix}" if suffix else ""
+            if element.get("ThermalConductivityTable" + dotted):
+                return "table " + element.get("ThermalConductivityTable" + dotted)
+            return element.get("ThermalConductivity" + dotted, "")
+
+        parts = [value()] if value() else []
+        parts += [f"{suffix} {value(suffix)}" for suffix in stackup_reader.DIRECTION_SUFFIXES if value(suffix)]
+        summary = " \u00b7 ".join(parts)
+        if not directional:
+            tooltip = (f'Thermal conductivity over temperature from table "{element.get("ThermalConductivityTable")}" '
+                       f"(Thermal Tables tab)")
+            if element.get("ThermalConductivity"):
+                tooltip += f'\nThe constant {element.get("ThermalConductivity")} is not used: the table wins'
+            return summary, tooltip + f"\nDouble-click or {DIALOG_BUTTON_TEXT} to edit"
+        try:
+            variables = _build_variables_list(self._variables_container(self.tree.getroot()))
+            x, _, z = stackup_reader.resolve_thermal_conductivity_xyz(element, element.get("Name"), variables)
+            resulting = f"Lateral (x, y): {x}, vertical (z): {z} W/m/K"
+        except (Exception, SystemExit):
+            resulting = "Direction-dependent thermal conductivity (not valid at the moment)"
+        return summary, resulting + f"\nDouble-click or {DIALOG_BUTTON_TEXT} to edit"
+
+    def _material_dialog_summary(self, element, attr):
+        if attr == "TemperatureCoefficients":
+            return self._temperature_coefficients_summary(element)
+        return self._thermal_summary(element)
+
+    def _material_pre_set_attr(self, element, attr, new_value):
+        """pre_set_attr_fn of the Materials editor: a rename (see _handle_material_name_change()), or a table name
+           typed into the Thermal Cond. cell, which is stored as ThermalConductivityTable."""
+        if attr == "ThermalConductivity":
+            text = new_value.strip()
+            if text in self._table_names() or (text.startswith("=") and text[1:].strip() in self._text_variable_names()):
+                element.set("ThermalConductivityTable", text)
+                element.attrib.pop("ThermalConductivity", None)
+                return True
+            return False
+        return self._handle_material_name_change(element, attr, new_value)
+
+    def _edit_material_dialog(self, element, attr):
+        if attr == "TemperatureCoefficients":
+            self._edit_temperature_coefficients(element)
+        else:
+            self._edit_thermal_directions(element)
+
+    def _temperature_coefficients_summary(self, element):
+        """Materials tab, Temp. Coeff. cell: (summary, tooltip). The summary has only TC1 and TC2, e.g.
+           "TC1 3.4e-3", to keep the column narrow; the tooltip has the temperatures."""
+        given = {attr: element.get(attr) for attr in stackup_writer.TEMPERATURE_COEFFICIENT_ATTRIBUTES
+                 if element.get(attr)}
+        if not given:
+            return "", ("None: Conductivity and Rs don't change with temperature"
+                        f"\nDouble-click or {DIALOG_BUTTON_TEXT} to edit")
+        summary = " \u00b7 ".join(f"{attr} {given[attr]}" for attr in ("TC1", "TC2") if attr in given) or "(incomplete)"
+        lines = [", ".join(f"{attr} {given[attr]}" for attr in ("TC1", "TC2") if attr in given) or "TC1 and TC2 missing",
+                 f'TNom {given.get("TNom", "missing")} \u00b0C, valid from {given.get("TMin", "missing")} '
+                 f'to {given.get("TMax", "missing")} \u00b0C',
+                 "R(T) = R(TNom) \u00b7 (1 + TC1 \u00b7 \u0394T + TC2 \u00b7 \u0394T\u00b2), \u0394T = T \u2212 TNom"]
+        return summary, "\n".join(lines) + f"\nDouble-click or {DIALOG_BUTTON_TEXT} to edit"
+
+    def _edit_temperature_coefficients(self, element):
+        dialog = TemperatureCoefficientsDialog(self, element, variable_names=self._variable_names())
+        if dialog.exec() == QDialog.Accepted and dialog.apply(element):
+            self.materials_editor.reload()
+            self._on_materials_changed()
+
+    def _allowed_values_summary(self, element, attr):
+        """Variables tab, Allowed values cell: (summary, tooltip), e.g. "25 .. 750, step 5" or "one of 200, 300"."""
+        if element.get("List"):
+            summary = "one of " + ", ".join(o.strip() for o in element.get("List").split(";") if o.strip())
+        elif element.get("Min") and element.get("Max"):
+            summary = f'{element.get("Min")} .. {element.get("Max")}'
+        elif element.get("Min"):
+            summary = f'min {element.get("Min")}'
+        elif element.get("Max"):
+            summary = f'max {element.get("Max")}'
+        else:
+            summary = ""
+        if element.get("Step"):
+            summary += (", " if summary else "") + f'step {element.get("Step")}'
+        return summary, (summary or "any value") + f"\nDouble-click or {DIALOG_BUTTON_TEXT} to edit"
+
+    def _edit_allowed_values(self, element, attr=None):
+        dialog = AllowedValuesDialog(self, element, variable_names=self._variable_names())
+        if dialog.exec() == QDialog.Accepted and dialog.apply(element):
+            self.variables_editor.reload()
+            self._on_variables_changed()
+
+    def _text_variable_names(self):
+        """Names of the Variables whose value is text, e.g. a table name - empty while the Variables are
+           not valid."""
+        try:
+            variables = _build_variables_list(self._variables_container(self.tree.getroot()))
+        except (Exception, SystemExit):
+            return set()
+        return {name for name, value in variables.as_dict().items() if isinstance(value, str)}
+
+    def _edit_thermal_directions(self, element, attr=None):
+        text_variables = self._text_variable_names()
+        dialog = DirectionalValueDialog(
+            self, f'Thermal conductivity: material "{element.get("Name", "")}"', element,
+            "ThermalConductivity", "ThermalConductivityTable", unit="W/m/K",
+            table_names=self._table_names(), variable_names=self._variable_names(),
+            # a text Variable can only stand alone in an expression ("=name"), and then names a table
+            is_table_expression_fn=lambda text: text[1:].strip() in text_variables)
+        if dialog.exec() == QDialog.Accepted and dialog.apply(element):
+            self.materials_editor.reload()
+            self._on_materials_changed()
 
     def _layer_name_by_number(self):
         # for the Derived Layers tab's Operands tooltip: a GDSII layer number used as an
@@ -2270,6 +3160,7 @@ class StackupEditorWindow(QDialog):
         # setPlainText() does not touch focus, so this does not trigger
         # _on_description_edited() (which only fires on focus-out)
         self.description_edit.setPlainText(stackup_writer.get_file_description(root))
+        self._show_simulators(root)
 
     def save(self):
         if self.tree is None:
@@ -2795,7 +3686,7 @@ class StackupEditorWindow(QDialog):
             "give a derived layer its Z-position (its Layer number was never real GDSII "
             "geometry) - schemaVersion \"2.0\" predates derived layers too.\n"
             "- Thermal data is removed: the Tables section, and Density/ThermalConductivity/"
-            "ThermalConductivityTable on every Material.\n\n"
+            "ThermalConductivityTable (also per direction) on every Material.\n\n"
             "Resulting absolute positions stay exactly the same.")
 
         reply = QMessageBox.question(self, "Convert to legacy format", message,
@@ -2834,8 +3725,9 @@ class StackupEditorWindow(QDialog):
            positioning (preferring plain Thickness-based implicit stacking for a
            Dielectric wherever that alone reproduces its current resolved position),
            removes DerivedLayers (and any Layer entry that exists only to give a derived
-           layer its Z-position), removes thermal data (Tables, and Density/
-           ThermalConductivity/ThermalConductivityTable on every Material), and sets
+           layer its Z-position), removes thermal data (Tables, thermal-only layers, and Density/
+           ThermalConductivity/ThermalConductivityTable on every Material), temperature
+           coefficients and the Simulators attribute, and sets
            schemaVersion to "2.0" - the format read before Reference/DerivedLayers/
            Tables/Variables existed. The inverse of _convert_to_reference_format() above.
         """
@@ -2918,9 +3810,21 @@ class StackupEditorWindow(QDialog):
             root.remove(tables_el)
 
         for material_el in self._materials_container(root):
-            for attr in ("Density", "ThermalConductivity", "ThermalConductivityTable"):
+            for attr in ("Density", "ThermalConductivity", "ThermalConductivityTable",
+                         *stackup_writer.directional_attribute_names(),
+                         *stackup_writer.TEMPERATURE_COEFFICIENT_ATTRIBUTES):
                 if attr in material_el.attrib:
                     del material_el.attrib[attr]
+        for layer_el in list(self._layers_container(root)):
+            if (layer_el.get("Type") or "").lower() == "thermal":
+                stackup_writer.remove_layer(root, layer_el)
+        if "Simulators" in root.attrib:
+            del root.attrib["Simulators"]
+        # the features these comments name are gone now
+        for child in list(root):
+            if child.tag is ET.Comment and (child.text or "").strip().startswith(
+                    (stackup_writer.FORMAT_32_COMMENT_PREFIX, stackup_writer.FORMAT_40_COMMENT_PREFIX)):
+                root.remove(child)
 
         # this comment's claim (minimum reader version needed for Reference-relative
         # positioning) no longer applies once every Reference has been removed above
@@ -2995,6 +3899,30 @@ class StackupEditorWindow(QDialog):
         stackup_writer.stamp_header_comments(root, app_name, new_text)
         self._on_changed()
 
+    # ---------- simulators the file is made for ----------
+
+    def _show_simulators(self, root):
+        named = (root.get("Simulators") or "").lower().replace(",", " ").split()
+        for name, checkbox in self.simulator_checkboxes.items():
+            checkbox.blockSignals(True)
+            checkbox.setChecked(name.lower() in named)
+            checkbox.blockSignals(False)
+
+    def _on_simulators_toggled(self, _checked=False):
+        if self.tree is None:
+            return
+        root = self.tree.getroot()
+        # names this editor has no box for stay in the file
+        others = [n for n in (root.get("Simulators") or "").replace(",", " ").split()
+                  if n.lower() not in {name.lower() for name in self.simulator_checkboxes}]
+        ticked = [name for name, checkbox in self.simulator_checkboxes.items() if checkbox.isChecked()]
+        value = " ".join(ticked + others)
+        if value:
+            root.set("Simulators", value)
+        elif "Simulators" in root.attrib:
+            del root.attrib["Simulators"]
+        self._on_changed()
+
     # ---------- change propagation ----------
 
     def _on_variables_changed(self, structural=False, edited_field=None):
@@ -3046,6 +3974,9 @@ class StackupEditorWindow(QDialog):
         row_elements = self.tables_editor.row_elements
         table_el = row_elements[row] if 0 <= row < len(row_elements) else None
         self.points_editor.set_root(table_el)
+        header = self.points_editor.table.horizontalHeaderItem(0)
+        if header is not None:
+            header.setText(point_temperature_header(table_el))
 
     def _resync_tables_editor_point_counts(self):
         """Refreshes the master Tables editor's Points (count) column after a Point is
@@ -3229,22 +4160,27 @@ class StackupEditorWindow(QDialog):
 
     def _on_dielectrics_row_selected(self):
         """Table -> preview: a Dielectric Stack row was selected - highlight the
-           matching slab in the preview."""
+           matching slab in the preview. A deselected table (row < 0) clears the
+           preview selection too."""
         row = self.dielectrics_editor.table.currentRow()
         if 0 <= row < len(self.dielectrics_editor.row_elements):
             name = self.dielectrics_editor.row_elements[row].get("Name")
             if name:
                 self.vector_widget.select_element("dielectric", name)
+        else:
+            self.vector_widget.scene().clearSelection()
 
     def _on_layers_row_selected(self):
         """Table -> preview: a Layers row was selected - highlight the matching
-           metal/via/sheet box in the preview."""
+           metal/via/sheet box in the preview. A deselected table (row < 0) clears
+           the preview selection too."""
         row = self.layers_editor.table.currentRow()
         if 0 <= row < len(self.layers_editor.row_elements):
             name = self.layers_editor.row_elements[row].get("Name")
             if name:
                 self.vector_widget.select_element("layer", name)
-        self.vector_widget.update()
+        else:
+            self.vector_widget.scene().clearSelection()
 
     def _refresh_validation_status(self, errors, warnings=None):
         warnings = warnings or []
@@ -3349,6 +4285,15 @@ class _StandaloneMainWindow:
         return ""
 
 
+def _package_version():
+    """Version of the gds2openEMS package this editor belongs to."""
+    try:
+        import gds2openEMS
+        return gds2openEMS.__version__
+    except Exception:       # noqa: BLE001 - the version is only shown
+        return "unknown"
+
+
 def main():
     """Run the openEMS Stackup Editor as a standalone application - this is for
        editing/inspecting an openEMS-format stackup file on its own, with no
@@ -3356,6 +4301,12 @@ def main():
        the permittivity/sheet-resistance-based defaults from editor_common.py (see
        _StandaloneMainWindow).
     """
+    # arguments first: --help, --version and a wrong argument need no display
+    parser = argparse.ArgumentParser(prog="stackupEditor", description="Standalone stackup XML editor")
+    parser.add_argument("xmlfile", nargs="?", default=None, help="stackup XML file to open")
+    parser.add_argument("--version", action="version", version=f"%(prog)s (gds2openEMS {_package_version()})")
+    args = parser.parse_args()
+
     app = QApplication(sys.argv)
 
     # Pin a light color scheme so the preview's light fills and any light field
@@ -3371,10 +4322,6 @@ def main():
         # without this, Qt's default style on Windows looks visibly different
         # (fonts/widget chrome) from the platform-native style
         app.setStyle(QStyleFactory.create("Windows"))
-
-    parser = argparse.ArgumentParser(description="Standalone stackup XML editor")
-    parser.add_argument("xmlfile", nargs="?", default=None, help="stackup XML file to open")
-    args = parser.parse_args()
 
     window = StackupEditorWindow(_StandaloneMainWindow(), initial_filename=args.xmlfile)
     window.show()

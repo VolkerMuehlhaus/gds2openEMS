@@ -2,7 +2,7 @@
 
 Volker Mühlhaus, volker@muehlhaus.com
 ---
-Document version: 2026-09-02 (v3)
+Document version: 2026-12-26 (v3)
 
 ## Contents
 [What's New](#whats-new)
@@ -13,6 +13,7 @@ Document version: 2026-09-02 (v3)
 &ensp;[Alternative, no longer recommended: local modules copy](#alternative-no-longer-recommended-local-modules-copy)
 [Required software and Python modules](#required-software-and-python-modules)
 [Model configuration syntax: settings{} dict vs. loose variables](#model-configuration-syntax-settings-dict-vs-loose-variables)
+&ensp;[Converting older models to the settings syntax](#converting-older-models-to-the-settings-syntax)
 [Quick tour](#quick-tour)
 &ensp;[Minimum configuration](#minimum-configuration)
 &ensp;[Input files](#input-files)
@@ -41,25 +42,22 @@ Document version: 2026-09-02 (v3)
 
 ## What's New
 
-This chapter gives a brief overview of major changes since the previous edition (v2, March 2025) of this guide. For the complete, dated change log, see [`CHANGES.md`](https://github.com/VolkerMuehlhaus/gds2openEMS/blob/main/doc/CHANGES.md) in the repository.
+This chapter gives a brief overview of the major changes since the previous edition (v2, March 2025) of this guide, newest first. For the complete, dated change log, see [`CHANGES.md`](https://github.com/VolkerMuehlhaus/gds2openEMS/blob/main/doc/CHANGES.md) in the repository.
 
-- One major change is that documentation and examples now **install gds2openEMS as a module from PyPi** (pip install gds2openEMS), instead of the local copy of the modules folder used before. The old method with local copy still works, but the new method using Python module installation is more convenient.
-
-- The second major change is that examples and documentation now use the **settings[] dictionary syntax for simulation model settings**, similar to the gds2palace workflow. The previous model syntax with loose variables is still supported, so you can choose whatever suits your needs. Long term, the settings[] dictionary syntax is preferred because it allows to switch between openEMS and Palace workflows more easily.
-
-- A graphical **XML stackup editor** was added in the `stackup_editor` directory. When the gds2openEMS Python module is installed, you can call this from the commandline using `stackupEditor`, with an XML file as optional parameter. Because of this GUI-based stackup editor, the PySide6 module is now a required dependency, and installed automatically when you install the gds2openEMS module.
-
-- **Derived layers and `<Variable>` overrides** in the XML stackup format, see [Overriding XML stackup `<Variable>` from the model code](#overriding-xml-stackup-variable-from-the-model-code) and [`XML_stackup_format.md`](../XML_stackup_format.md).
-
-- The `postprocess_only` setting is no longer required.  `runSimulation()` already skips the FDTD solve automatically via a content hash of the model. If nothing changed since the last run, it reuses the existing result instead of re-simulating. 
-
-- **`shapely` is now a hard dependency.** It is used for splitting keyhole and hole polygons before CSXCAD extrusion. Layouts with cutouts no longer need a `preprocess_gds` flag at all. 
-
-- Port de-embedding script `scripts/deembed_openEMS.py` is a "quick & dirty" solution to estimate and remove lumped port's parasitic inductance, see [Port parasitics and de-embedding](#port-parasitics-and-de-embedding).
-
-- `numThreads` setting to **force the solver thread count** to a fixed value, instead of relying on automatic detection.
-
-- **Resonance estimation** (`settings['resonance_estimation']`): openEMS stops when the extrapolated S-parameters have converged, instead of at a fixed `energy_limit`, see [Resonance estimation](#resonance-estimation-stop-when-the-result-has-converged).
+- **Stackup format 4.0** (0.12.0): layers for thermal models only are left out of openEMS models, and `settings['temperature']` (°C) builds a model at another temperature, with the temperature coefficients of metals and resistors. See [`XML_stackup_format.md`](../XML_stackup_format.md).
+- **More accurate S-parameters** (0.11.0): when all ports are simulated, the small reflections of the ports that are not excited are taken into account, and ports are found by their number, so the order in which a script adds them doesn't matter.
+- **Assemblies of dies and stackup format 3.2** (0.8.1 to 0.10.0): a dielectric with a drawn outline has exactly that size, dies that are not in the layout are left out, and stackups can use Priority for overlapping volumes, a datatype per layer and limits for variables. See [`XML_stackup_format.md`](../XML_stackup_format.md).
+- **Fill factor of merged vias** (0.8.2): `settings['fill_factor_correction']` also uses the fill factor that gds_prepare_for_EM and setupEM store in the layout. See [Input files](#input-files).
+- **Model file for the openEMS command line** (0.7.1): the model file of each excitation runs without Python. See [Running a model from the command line](#running-a-model-from-the-command-line).
+- **GPU engine and new CPU engine** of openEMS (0.7.1). See [The new CPU engine](#the-new-cpu-engine) and [Running on the GPU](#running-on-the-gpu).
+- **Ports**: correct S-parameters for ports with different reference impedances (0.7.0), and several polygons on one port layer as one port (0.6.7). See [Port definitions](#port-definitions).
+- **`convert2settings`** converts model scripts from the loose-variable syntax to the `settings{}` syntax. See [Converting older models to the settings syntax](#converting-older-models-to-the-settings-syntax).
+- **Resonance estimation** (`settings['resonance_estimation']`, 0.6.2): openEMS stops when the extrapolated S-parameters have converged, instead of at a fixed `energy_limit`. See [Resonance estimation](#resonance-estimation-stop-when-the-result-has-converged).
+- **Re-running a model**: `runSimulation()` skips the FDTD solve when nothing changed since the last run, so the `postprocess_only` setting is no longer needed. See [Re-running a model: the hash-based skip](#re-running-a-model-the-hash-based-skip).
+- **Derived layers and `<Variable>` overrides** in the XML stackup format. See [Overriding XML stackup `<Variable>` from the model code](#overriding-xml-stackup-variable-from-the-model-code) and [`XML_stackup_format.md`](../XML_stackup_format.md).
+- A graphical **XML stackup editor**, `stackupEditor` on the command line, with an XML file as optional parameter.
+- **Port de-embedding script** `scripts/deembed_openEMS.py`, a quick estimate that removes the lumped ports' parasitic inductance. See [Port parasitics and de-embedding](#port-parasitics-and-de-embedding).
+- **Installed from PyPI** (`pip install gds2openEMS`) instead of a local copy of the modules folder, and models in the **`settings{}` dictionary syntax**, as in the gds2palace workflow. The older ways still work. See [Getting the code](#getting-the-code-pip-package-vs-local-copy) and [Model configuration syntax](#model-configuration-syntax-settings-dict-vs-loose-variables).
 
 ## About this workflow
 
@@ -84,9 +82,9 @@ There are two independent ways to get this workflow's code into your model scrip
 
 ### Recommended: install gds2openEMS as a Python module
 
+In the Python environment where openEMS and its Python modules are installed (see [Required software and Python modules](#required-software-and-python-modules)):
+
 ```bash
-python3 -m venv ~/venv/openems
-source ~/venv/openems/bin/activate
 pip install gds2openEMS
 ```
 
@@ -112,9 +110,40 @@ This is still fully supported — useful if you want to vendor a specific versio
 
 ## Required software and Python modules
 
-This workflow is based on the Python bindings for openEMS; please refer to <https://www.openems.de/> and <https://docs.openems.de/python/install.html#python-linux-install> for building/installing openEMS and CSXCAD themselves. Pre-built binaries are available for Windows, which is the easier path if you don't want to build from source; for Linux build issues, see the openEMS forum at <https://github.com/thliebig/openEMS-Project/discussions>.
+This workflow is based on the Python interface of [openEMS](https://www.openems.de/), which runs on Linux, Windows and macOS.
 
-In addition to openEMS/CSXCAD, these Python modules must be installed: `gdspy`, `shapely`, `numpy`, `matplotlib`. `pip install gds2openEMS` declares `gdspy`, `CSXCAD`, `openEMS`, `numpy` and `shapely` as its own dependencies, and pip will attempt to pull them in. Note that openEMS/CSXCAD's native bindings are normally built from source rather than installed as an ordinary wheel — see the openEMS install docs linked above. `matplotlib` is only needed by the example scripts' own plotting code, not by the installed package itself.
+openEMS and its Python modules (`openEMS`, `CSXCAD`) are not on PyPI. Install them first, then gds2openEMS **into the same Python environment**. In an environment without openEMS, `pip install gds2openEMS` stops with an error, because pip finds no `openEMS` and `CSXCAD` packages.
+
+**Linux and macOS:** build openEMS from source with its Python modules. The build script creates a Python environment in the install folder, or uses the one that is active when you call it. From the openEMS documentation, [Install Python Extensions Automatically](https://docs.openems.de/en/latest/install/auto_install.html), which also lists the system packages needed:
+
+```bash
+git clone --recursive https://github.com/thliebig/openEMS-Project.git
+cd openEMS-Project
+./update_openEMS.sh ~/opt/openEMS --python
+source ~/opt/openEMS/venv/bin/activate
+pip install gds2openEMS
+```
+
+**Windows:** download the ready-made openEMS package and unzip it, e.g. to `C:\openEMS` ([Installing Ready-Made Packages](https://docs.openems.de/en/latest/install/package.html)). The package brings the Python modules as wheel files, each for one Python version (named in the file name, e.g. `cp313` for Python 3.13). In the Python environment you want to use ([Install Python Extensions Manually](https://docs.openems.de/en/latest/install/manual_install.html)):
+
+```
+python -m pip install numpy h5py matplotlib
+python -m pip install --no-index --find-links C:\openEMS\python openEMS
+setx CSXCAD_INSTALL_PATH "C:\openEMS"
+pip install gds2openEMS
+```
+
+Open a new command prompt after `setx`. The GPU engine and other features newer than the latest openEMS release need openEMS built from source.
+
+**Check** in that environment, before you look for errors anywhere else:
+
+```
+python -c "import CSXCAD, openEMS, gds2openEMS; print(gds2openEMS.__version__)"
+```
+
+For Linux build issues, see the openEMS forum at <https://github.com/thliebig/openEMS-Project/discussions>.
+
+`pip install gds2openEMS` also installs `gdstk`, `shapely`, `numpy` and `PySide6`. It lists `openEMS` and `CSXCAD` as requirements too, which is why it must run in the environment that has them. `matplotlib` is only needed by the example scripts' own plotting code, not by the installed package itself.
 
 ## Model configuration syntax: settings{} dict vs. loose variables
 
@@ -125,13 +154,51 @@ Model scripts pass their configuration to `setupSimulation()`/`runSimulation()` 
 
 The rest of this guide shows the `settings{}` style, since that's what all current `workflow/` examples use; anywhere it says `settings['xyz'] = ...`, the loose-variable style has an equivalent plain `xyz = ...` passed positionally instead.
 
+### Converting older models to the settings syntax
+
+The tool `convert2settings` converts a model script from the loose-variable syntax to the `settings{}` syntax. It is installed together with gds2openEMS (version 0.6.5 or newer) and runs in a terminal:
+
+1. Open a terminal (Windows: Command Prompt or PowerShell).
+2. Activate the Python environment in which gds2openEMS is installed, the same one you use to run your models, e.g. `source ~/venv/openems/bin/activate` on Linux and macOS, or `C:\venv\openems\Scripts\activate` on Windows (use your own environment folder).
+3. Go to the folder of the model and run:
+
+```
+convert2settings my_model.py
+```
+
+If the terminal reports that `convert2settings` is not found, the environment is not active, or its gds2openEMS is older than 0.6.5. `python -m gds2openEMS.convert2settings my_model.py` does the same and also works without the `Scripts` / `bin` folder in the search path.
+
+To see the changes in a window first, with the original and the converted model side by side, add `--gui`:
+
+```
+convert2settings --gui my_model.py
+```
+
+It writes `my_model_settings.py` next to the original. The original is not changed, and an existing `my_model_settings.py` is not overwritten.
+
+- Loose variables become `settings['...']` entries, and the `setupSimulation()` / `runSimulation()` calls get `settings=settings`.
+- A model that imports a local `modules` folder is switched to the installed gds2openEMS package, and the `sys.path` line for that folder is removed. The converted model then uses the current workflow, not the old copy.
+- The `max_cellsize` calculation is removed when it is the same as the one in `setupSimulation()`, which then does it.
+- A variable is only moved into `settings[]` when its meaning is certain, because it is passed to a workflow function or used in one of the standard expressions such as `SetGaussExcite()`. File names and other variables stay as they are. A model that can't be converted safely is refused, with the reason.
+
+Options:
+
+| Option | Effect |
+|---|---|
+| `--gui` | opens a window that shows the original and the converted model side by side, with the changed lines marked and each variable's reason, before anything is written |
+| `--engine cpu` or `--engine gpu` | adds `settings['engine'] = 'cpu'` or `'gpu'`, see [The new CPU engine](#the-new-cpu-engine) and [Running on the GPU](#running-on-the-gpu). In the `--gui` window, the engine is a choice at the top. Without the option, no engine is set and openEMS uses its default |
+| `--dry-run` | shows the changes, writes nothing |
+| `--json` | prints a detailed report in JSON |
+
+Several files or whole folders can be given at once (`convert2settings folder` converts all `*.py` files in it). Check the converted model in the AppCSXCAD preview before the first run: because it uses the current workflow, its results can differ slightly from those of an old `modules` copy.
+
 ## Quick tour
 
 This chapter gives a brief, practical walkthrough. It uses `workflow/run_inductor_diffport.py` (a 1-port octagon inductor) as the running example.
 
 ### Minimum configuration
 
-If you installed `gds2openEMS` via pip, the minimum configuration for a model is just three files in one directory: the **XML stackup**, the **GDSII layout**, and your **model script**. No `modules/` folder needed.
+If you installed `gds2openEMS` via pip, the minimum configuration for a model is just three files in one directory: the **XML stackup**, the **GDSII layout**, and your **model script**. No `modules/` folder needed. The latest openEMS stackup files for SG13G2 and SG13CMOS5L are in the `XML_stackup/latest/IHP/` folder of this repository, and are also installed with the package: `XML_filename = utilities.get_stackup_path('SG13G2_FDTD_300um.xml')` returns the full path of one. See the README in that folder for the available files and which one replaces each older stackup. The older stackups are in `XML_stackup/legacy/`. The examples under `workflow/` read them from there, with a relative path.
 
 If you're using the local-copy method instead, add a fourth item: your own copy of the `modules/` folder, next to the script.
 
@@ -193,11 +260,11 @@ Each port must use its own GDSII source layer. `voltage=0` disables that port's 
 
 In scripts that build their excitation list from `simulation_ports.all_active_excitations()` — like `run_generic_nport.py` — this also skips that port's FDTD run entirely, saving simulation time. Scripts with a hardcoded excitation list (most of the `workflow/` examples) must leave that port's number out of the list themselves; `voltage=0` alone does not skip anything there, since the script controls which ports run, independent of their `voltage` value.
 
-A skipped port's S-parameters are simply not computed. If you then try to write a Touchstone file that references one of them, `write_snp()` raises a clear error naming the missing S-parameters, rather than producing an incomplete or corrupt file. See the FAQ.
+Skip a port only if you don't need it: the S-parameters are most accurate when every port is simulated. Then the calculation also takes into account that a port that is not excited is not a perfect load. A skipped port's S-parameters are simply not computed. If you then try to write a Touchstone file that references one of them, `write_snp()` raises a clear error naming the missing S-parameters, rather than producing an incomplete or corrupt file. See the FAQ.
 
 The port can be mapped to a metal layer as shown here, with x or y orientation, but it can also be mapped to a via layer and used in z direction, if necessary. This gives maximum flexibility in creating EM ports.
 
-The port direction also supports reverse polarity, by adding a minus sign to the direction. This can be required to place the reference terminal on the correct side, as shown in the example below.
+The port direction also supports reverse polarity, by adding a minus sign to the direction. This can be required to place the reference terminal on the correct side, as shown in the example below. A via port with `'z'` runs from its lower to its upper metal, whatever the order of `from_layername` and `to_layername`; `'-z'` reverses it. Use the same orientation for all ports of a model, for example `'-z'` where the signal metal is below its reference metal.
 
 ![Example for polarity in port direction](./images/port_direction_polarity.png)
 
@@ -208,6 +275,12 @@ The GSG port on each end of the line consists of 2 port definitions each, with o
 ![Port layout for GSG configuration, composite port from 2 port elements](./images/composite_gsg_port.png)
 
 `run_line_GSG_complex.py` shows the manual approach: simulate the underlying EM ports together, then combine their results in your own post-processing code.
+
+**Ports with several polygons.** Several separate polygons on one port layer are the elements of one port, in parallel. Use this for a terminal that is spread over several strips, for example the source or drain fingers of a transistor. Each element is an openEMS lumped port with the resistance N·Z0 for N elements, so the elements in parallel terminate the port with Z0, and all elements are excited together. The port voltage is the mean of the element voltages, the port current the sum of the element currents; the S-parameters are calculated from these with the port's Z0, as for a single polygon.
+
+Polygons on one port layer that touch or overlap are one element, with their common bounding box: two lumped ports on a shared edge would both act on that edge. setupSimulation() reports when it combines polygons.
+
+Checked with `run_line_viaport.py`'s line, its ports drawn as one polygon or as two polygons with a 1 µm gap, on the same mesh: the S-parameters agree within |ΔS| 0.003 from 0 to 110 GHz, also with resonance estimation. Before gds2openEMS 0.6.7, every polygon became a port of its own with the same number: openEMS stopped with an error about a duplicate probe name, or, in older versions, ran with the port terminated by Z0/N.
 
 ### Meshing
 
@@ -252,9 +325,23 @@ To force a re-solve even when the hashes match, pass `force_simulation=True` to 
 
 The AppCSXCAD preview itself is **not** gated by this hash check. It is shown on every run, for the first port excitation, regardless of whether the model changed. Set `no_gui = True` to suppress it. This way you always get a chance to look at the current model before deciding whether to let it re-simulate. Only the FDTD solve is skipped when nothing changed. So you can freely re-run a script after only changing your own post-processing or plotting code, without waiting through a re-solve, while still seeing the preview every time.
 
+### Running a model from the command line
+
+The model file of each excitation, `output/<model_basename>_data/sub-<n>/<model_basename>.xml`, is the complete openEMS model: geometry, mesh, ports and field dumps, plus the excitation pulse, the end criterion and the boundaries. The openEMS program runs it without Python, e.g. on another computer or for a speed test. `runSimulation()` prints the command for each excitation:
+
+```
+openEMS command line: cd "<sim_path>/sub-1" && openEMS <model_basename>.xml --engine=cpu --verbose=1
+```
+
+The engine, the GPU device, the number of threads and the verbosity are options of the openEMS program and not part of the model file: the printed command has the same options as the run from the script, e.g. `--engine` only if the script sets `settings['engine']`. Without it, current openEMS takes the engine from the environment variable `OPENEMS_ENGINE`, from the command line as well. Resonance estimation runs in Python and is not available this way; openEMS stops at `energy_limit`.
+
+openEMS writes the port data into the folder where it runs, as with a run from the script. To get the S-parameters from such a run, run the model script with `settings['postprocess_only'] = True` (and `settings['no_gui'] = False`, which otherwise switches it off): it skips the simulation and only evaluates the data.
+
+This needs openEMS v0.37.0 or newer. With an older openEMS, the model file holds only the geometry, mesh and ports: AppCSXCAD shows it, but the openEMS program can't run it.
+
 ### Output files and Touchstone conversion
 
-Output goes to `output/<model_basename>_data/sub-<n>/` for each port excitation `n`. This folder contains the CSX/mesh XML and the time-domain port voltage/current data. Field dumps are written there too, if you requested them.
+Output goes to `output/<model_basename>_data/sub-<n>/` for each port excitation `n`. This folder contains the model file `<model_basename>.xml` and the time-domain port voltage/current data. Field dumps are written there too, if you requested them.
 
 There is no separate conversion tool for openEMS. Every example model script computes the S-parameters itself after the FDTD solve finishes, and calls `utilities.write_snp()` to write them straight to a Touchstone `.sNp` file:
 
@@ -278,7 +365,7 @@ Settings keys are case-insensitive: `settings['numthreads']` works like `setting
 | Key | Meaning |
 |---|---|
 | `settings['unit']` | Unit of geometry values, typically `1e-6` (microns) |
-| `settings['margin']` | Oversize of dielectrics from the GDSII bounding box, in the geometry unit |
+| `settings['margin']` | Oversize of dielectrics from the GDSII bounding box, in the geometry unit. Not added to a dielectric whose outline is drawn in the layout (`Boundary` in the stackup file) |
 | `settings['fstart']` / `settings['fstop']` | Start/stop frequency in Hz for the S-parameter output (FFT post-processing — see [About this workflow](#about-this-workflow)|
 | `settings['numfreq']` | Number of frequency points in the output sweep |
 | `settings['refined_cellsize']` | Target mesh size at conductor edges |
@@ -299,7 +386,8 @@ Settings keys are case-insensitive: `settings['numthreads']` works like `setting
 | `settings['fill_factor_correction']` | `False` | Scale the conductivity of merged via arrays by their via fill factor — see [Input files](#input-files) |
 | `settings['air_around']` | `0` | Extra air spacing around the model in addition to `margin`, single value or a 6-element list `[xmin, xmax, ymin, ymax, zmin, zmax]` |
 | `settings['numThreads']` | automatic | Force the openEMS solver thread count — see [Forcing the solver thread count](#forcing-the-solver-thread-count) |
-| `settings['engine']` | openEMS default | openEMS engine, e.g. `'gpu'` — see [Running on the GPU](#running-on-the-gpu) |
+| `settings['engine']` | openEMS default | openEMS engine: `'cpu'` — see [The new CPU engine](#the-new-cpu-engine), or `'gpu'` — see [Running on the GPU](#running-on-the-gpu) |
+| `settings['gpu_device']` | best device | GPU of the GPU engine, a number from the device list that openEMS prints — see [Choosing the GPU](#choosing-the-gpu) |
 | `settings['resonance_estimation']` | `False` | Stop openEMS when the extrapolated S-parameters have converged; `energy_limit` stays the upper limit — see [Resonance estimation](#resonance-estimation-stop-when-the-result-has-converged) |
 | `settings['easyMesh']` | `False` | Use the easyMesh4openEMS automatic mesh generator instead of the built-in one — see [Automatic meshing with easyMesh4openEMS](#automatic-meshing-with-easymesh4openems) |
 | `settings['field_dumps']` | none | A `simulation_setup.all_field_dumps()` object — see [Field dumps](#field-dumps) |
@@ -366,7 +454,7 @@ This model needs `max_cellsize` for the NF2FF box resolution, and that value is 
 
 The call to function `CreateNF2FFBox()` is plain openEMS syntax, so check out the documentation available there:
 
-- <https://docs.openems.de/python/openEMS/nf2ff.html>
+- <https://docs.openems.de/en/latest/python/openEMS/nf2ff.html>
 - <https://github.com/thliebig/openEMS/blob/master/python/openEMS/nf2ff.py>
 
 Parameter `frequency` is optional, to store only the field data for that one frequency, which saves disk space. Without this optional parameter, nf2ff stores all time domain data, and patterns can be calculated in postprocessing for any frequency. The disadvantage is that data files will be much larger then.
@@ -383,7 +471,7 @@ This workflow creates **lumped ports**, which introduce some physical length/are
 python3 deembed_openEMS.py inputfile.s2p
 ```
 
-Output is written to a new file with suffix `_deembedded`. This works for any port count, but the method is approximate and **not applicable to composite port configurations** like `run_line_GSG_complex.py`'s GSG ports — treat it as a useful estimate, not a precise correction.
+Output is written to a new file with suffix `_deembedded`. This works for any port count, but the method is approximate and **not applicable to composite port configurations** like `run_line_GSG_complex.py`'s GSG ports — treat it as a useful estimate, not a precise correction. For a port with several polygons, `port_information.json` has one entry per element, and the script takes the element inductances in parallel.
 
 ## Advanced topics
 
@@ -397,15 +485,32 @@ settings['numThreads'] = 8   # 0 (or omitted) = automatic detection
 
 See `more_examples/numThreads/` for complete examples in both the `settings{}` and loose-variable styles.
 
+### The new CPU engine
+
+openEMS is getting a new CPU engine. It makes better use of current processors than the default engine (the multithreaded SSE engine), most of all with PML boundaries. `settings['engine']` selects it:
+
+```python
+settings['engine'] = 'cpu'   # omitted: openEMS default engine
+```
+
+Without `settings['engine']`, nothing changes: gds2openEMS passes no engine to openEMS, and openEMS uses its default.
+
+**Getting openEMS with the CPU engine:** like the GPU engine, it is newer than the latest openEMS release (v0.37.0). It is in the openEMS source code since November 2026, so openEMS must be built from its current source code, see [Running on the GPU](#running-on-the-gpu) below. In a build with this engine, `openEMS --help` lists `cpu` for `--engine`.
+
+- openEMS calls this engine experimental. Compare a model with and without it before you rely on it.
+- openEMS without the CPU engine (v0.37.0 and older) ignores the setting without an error and runs its default engine. gds2openEMS does not warn about this. The openEMS output shows which engine runs: `Create FDTD engine (CPU, cell runs + multi-threading, experimental)` for the new CPU engine, `Create FDTD engine (compressed SSE + multi-threading)` for the default.
+
+As an example, on an AMD Ryzen AI Max+ PRO 395 (16 cores, Linux), `run_line_full2port.py` (PML boundaries, 0.36 million cells) took 7.7 s per port instead of 33 s with the default engine, and `run_line_GSG_complex.py` (PEC and MUR boundaries, 2.2 million cells) 12 s instead of 46 s. The runs ended at the same timestep, and the S-parameters differed by less than 1e-6 (magnitude of the difference). Other models and machines give other numbers.
+
 ### Running on the GPU
 
 openEMS has a GPU engine: Metal on macOS, HIP on AMD (ROCm) and NVIDIA (CUDA) GPUs. `settings['engine']` selects it:
 
 ```python
-settings['engine'] = 'gpu'   # omitted: openEMS default (multithreaded CPU engine)
+settings['engine'] = 'gpu'   # omitted: openEMS default engine
 ```
 
-The value is passed to openEMS as the `--engine` option, so other engines (e.g. `'multithreaded'`) work too.
+The value is passed to openEMS as the `--engine` option, so other engines (e.g. `'multithreaded'`, the default engine by name) work too. openEMS built from its current source code stops with an error for an engine name it doesn't know.
 
 **Getting openEMS with the GPU engine:** the GPU engine is newer than the latest openEMS release (v0.37.0), and the release packages, including the Windows package, don't have it yet. Until the next release, build openEMS from its current source code, [openEMS-Project](https://github.com/thliebig/openEMS-Project), as described in the [openEMS installation guide](https://docs.openems.de/), with the Python bindings. On macOS, the Metal backend is built by default. The HIP backend for AMD and NVIDIA GPUs needs ROCm, or CUDA with the HIP headers, on the build machine; see the "Build" section of the [openEMS change log](https://github.com/thliebig/openEMS/blob/master/CHANGELOG.md). In a build with the GPU engine, `openEMS --help` lists `gpu` for `--engine`.
 
@@ -414,7 +519,29 @@ The value is passed to openEMS as the `--engine` option, so other engines (e.g. 
 
 Changing the engine is a change to the model script, so the simulation runs again instead of reusing existing results.
 
-With PML boundaries the GPU engine gains most, because the CPU engine is slow for PML. On an Apple M4 (Metal), `run_line_full2port.py` (PML) ran 3.5 times faster than on the CPU, `run_line_GSG_complex.py` (PEC and MUR boundaries) 1.5 times. The S-parameters differ only slightly, mostly because the run ends at a slightly different timestep. If a part of the model has no GPU implementation, openEMS prints a warning listing it; it then runs on the CPU, and the speed gain is mostly lost.
+#### Choosing the GPU
+
+On a machine with more than one GPU, openEMS takes the best one. `settings['gpu_device']` selects another one by its number in the device list that openEMS prints at the start of every GPU run (gds2openEMS runs openEMS at verbose level 1), starting at 0:
+
+```
+GPU devices:
+  0: NVIDIA GeForce RTX 3060 Laptop GPU (hip-nvidia, 6.0 GiB)
+```
+
+With a number that doesn't exist, openEMS stops with an error that lists the devices too.
+
+```python
+settings['engine'] = 'gpu'
+settings['gpu_device'] = 1   # omitted: the best device
+```
+
+The option is newer than the GPU engine itself. openEMS without it (v0.37.0, and early builds with the GPU engine) would stop with an error, so gds2openEMS doesn't pass it there and prints a warning instead.
+
+#### The engine from the environment
+
+Without `settings['engine']`, openEMS built from its current source code takes the engine from the environment variable `OPENEMS_ENGINE`, if it is set. This runs models on another engine without changing them, e.g. on Windows `set OPENEMS_ENGINE=gpu` before `python model.py`. The environment variable is not part of the model script: existing results of an unchanged model are reused, use `settings['force_simulation'] = True` to run it again. gds2openEMS writes the engine used, also one from `OPENEMS_ENGINE`, to `time_information.txt` in the simulation data folder. Older openEMS (v0.37.0, and early builds with the GPU engine) ignores the variable and runs its default engine; gds2openEMS prints a warning then.
+
+With PML boundaries the GPU engine gains most, because the default CPU engine is slow for PML. On an Apple M4 (Metal), `run_line_full2port.py` (PML) ran 3.5 times faster than with the default CPU engine, `run_line_GSG_complex.py` (PEC and MUR boundaries) 1.5 times. The S-parameters differ only slightly, mostly because the run ends at a slightly different timestep. If a part of the model has no GPU implementation, openEMS prints a warning listing it; it then runs on the CPU, and the speed gain is mostly lost.
 
 ### Resonance estimation: stop when the result has converged
 

@@ -18,28 +18,119 @@
 
 # Extract objects from layers in GDSII file
 
-__version__ = "1.3.0"
+__version__ = "1.4.1"
 
-import gdspy
+import gdstk
 import numpy as np
 import os
 
 from shapely import STRtree, unary_union
+
+from .util_stackup_reader import layer_text, split_layer_id
+from shapely.geometry import LineString
 from shapely.geometry import Polygon as ShapelyPolygon
+from shapely.ops import split
 from shapely.validation import make_valid
 
-# check that we have gdspy version 1.6.x or later
-# gdspy 1.4.2 is known for issues with our geometries
 
-version_str = gdspy.__version__
-major, minor, patch = version_str.split('.')
-if int(major) == 1:
-  if int(minor) < 6:
-    print('\nERROR: Your gdspy module version ', version_str, ' is too old. Please update to 1.6.13 or later!')
-    print('Consider using venv if you are not allowed to modify the global Python modules of your system.')
-    print('https://docs.python.org/3/library/venv.html')
-    exit(1)
 
+def _signed_area (points):
+  x, y = points[:, 0], points[:, 1]
+  return 0.5 * float(np.sum(x * np.roll(y, -1) - np.roll(x, -1) * y))
+
+
+def _hole_free_pieces (shape):
+  """The polygons of a shapely geometry, each cut until it has no hole (a vertical cut through every hole)."""
+  todo = [g for g in getattr(shape, 'geoms', [shape]) if g.geom_type == 'Polygon' and not g.is_empty]
+  done = []
+  while todo:
+    polygon = todo.pop()
+    if not polygon.interiors:
+      done.append(polygon)
+      continue
+    x = polygon.interiors[0].centroid.x
+    _, ymin, _, ymax = polygon.bounds
+    todo += [g for g in split(polygon, LineString([(x, ymin - 1), (x, ymax + 1)])).geoms if g.area > 0]
+  return done
+
+
+def _with_holes_cut (polygons):
+  """A gdstk boolean or offset result, with every hole cut out of its shape. gdstk returns every outline
+  counter-clockwise and normally links a hole to its outline (a keyhole polygon), but in some unions of many shapes
+  (gdstk 1.0.2) it returns the hole as a separate polygon that only runs clockwise. GDSII has no holes and
+  fracture() makes it solid: a cut-out of a metal plane came out filled. Such a result is rebuilt with shapely,
+  largest shape first (outlines added, holes cut, so an island inside a hole stays), as polygons without holes.
+  The same fix as gds_prepare_for_EM 1.9.1."""
+  signed = [_signed_area(p.points) for p in polygons]
+  if all(a >= 0 for a in signed):
+    return polygons
+  region = None
+  for p, a in sorted(zip(polygons, signed), key=lambda pa: -abs(pa[1])):
+    shape = unary_union([ShapelyPolygon(q.points).buffer(0) for q in p.fracture(max_points=199) if len(q.points) >= 3])
+    region = shape if region is None else (region.union(shape) if a > 0 else region.difference(shape))
+  return [gdstk.Polygon(np.array(g.exterior.coords[:-1])) for g in _hole_free_pieces(region)]
+
+
+def _fracture (polygons, max_points=199):
+  """Point arrays of gdstk polygons, each fractured into pieces of at most max_points vertices: what gdspy's
+  booleans and offsets returned with their max_points (gdspy was used before gdstk). A hole that gdstk returned
+  as a separate polygon is cut out first, see _with_holes_cut()."""
+  return [q.points for p in _with_holes_cut(polygons) for q in p.fracture(max_points=max_points)]
+
+
+def select_design_cell (library, cellname=""):
+  """The cell to read from a gdstk library: the cell called cellname, else the design cell, the top-level cell with
+  the largest bounding box that is not a $$$ cell (KLayout's $$$CONTEXT_INFO$$$), else the first top-level cell.
+  The first top-level cell, taken up to gds2openEMS 0.7, depends on the GDS reader's order and is often
+  $$$CONTEXT_INFO$$$ for KLayout files. The same rule as gds_prepare_for_EM's design_cell() and gds2palace: keep
+  them in sync. Raises ValueError for a file without cells."""
+  for cell in library.cells:
+    if cellname and cell.name == cellname:
+      return cell
+  tops = library.top_level()
+  if not tops:
+    raise ValueError('The GDSII file has no cells.')
+
+  def area (cell):
+    box = cell.bounding_box()
+    return 0 if box is None else (box[1][0] - box[0][0]) * (box[1][1] - box[0][1])
+  candidates = [c for c in tops if isinstance(c, gdstk.Cell) and not c.name.startswith('$$$')]
+  return max(candidates, key=area) if candidates else tops[0]
+
+
+def _polygons_by_spec (polygons):
+  """{(layer, datatype): [point arrays]} of gdstk polygons, as gdspy's get_polygons(by_spec=True)"""
+  result = {}
+  for p in polygons:
+    result.setdefault((p.layer, p.datatype), []).append(p.points)
+  return result
+
+
+# Fill factor of a via polygon merged before, e.g. by gds_prepare_for_EM 1.10.0 and newer: a GDS property with the
+# value "fill_factor=0.1770" (gds_prepare_for_EM writes it on attribute 1; any attribute is read)
+FILL_FACTOR_PREFIX = 'fill_factor='
+
+
+def stored_fill_factor (polygon):
+  """The fill factor stored on a gdstk polygon (fraction of its area that is real via metal), None if it has none."""
+  for prop in polygon.properties:
+    if len(prop) == 3 and prop[0] == 'S_GDS_PROPERTY':
+      value = prop[2].decode(errors='replace') if isinstance(prop[2], bytes) else str(prop[2])
+      value = value.rstrip('\0').strip()
+      if value.startswith(FILL_FACTOR_PREFIX):
+        try:
+          return min(1.0, max(0.0, float(value[len(FILL_FACTOR_PREFIX):])))
+        except ValueError:
+          return None
+  return None
+
+
+def _fill_factors_by_spec (polygons):
+  """{(layer, datatype): [stored fill factor or None]}, in the order of _polygons_by_spec()"""
+  result = {}
+  for p in polygons:
+    result.setdefault((p.layer, p.datatype), []).append(stored_fill_factor(p) if p.properties else None)
+  return result
 
 
 # ============= technology specific stuff ===============
@@ -128,8 +219,10 @@ class all_bounding_box_list:
     ymin = self.ymin
     ymax = self.ymax
     if layer is not None:
+      # the stackup reader gives a Boundary layer as text, the boxes are stored by number
+      layer = int(layer)
       if self.bounding_boxes.get(layer) is not None:
-        bbox = self.bounding_boxes[int(layer)]
+        bbox = self.bounding_boxes[layer]
         xmin = bbox.xmin 
         xmax = bbox.xmax
         ymin = bbox.ymin
@@ -172,6 +265,18 @@ class gds_polygon:
     self.is_via = False
     self.fill_factor = 1.0   # via array fill factor, set by compute_via_fill_factors()
     self.CSXpoly = None
+
+  # layernum is a layer id for a stackup layer with a Datatype (util_stackup_reader.layer_id); these two give
+  # what it stands for, e.g. for debugging
+  @property
+  def gds_layer (self):
+    """GDS layer number of this polygon's layer."""
+    return split_layer_id(self.layernum)[0]
+
+  @property
+  def gds_datatype (self):
+    """GDS datatype of this polygon's layer if its stackup layer has a Datatype, else None."""
+    return split_layer_id(self.layernum)[1]
     
   def add_vertex (self, x,y):
     """Add one point (vertex) to the polygon
@@ -197,7 +302,7 @@ class gds_polygon:
         string: string representation of polygon data
     """
     # string representation 
-    mystr = 'Layer = ' + str(self.layernum) + ', Polygon = ' + str(self.pts) + ', Via = ' + str(self.is_via)
+    mystr = 'Layer = ' + layer_text(self.layernum) + ', Polygon = ' + str(self.pts) + ', Via = ' + str(self.is_via)
     return mystr
 
 
@@ -211,8 +316,11 @@ class all_polygons_list:
     """
     self.polygons = []
     self.bounding_box = all_bounding_box_list() # manages bounding box per layer and global
-    # {layernum: unmerged via point arrays}, filled for via layers where via array merging ran
+    # {layernum: unmerged via point arrays}, filled for via layers where via array merging ran, or with vias
+    # merged before that carry their fill factor
     self.via_originals = {}
+    # {layernum: [fill factor of each via in via_originals]}: 1.0 for a real via, < 1 for a via merged before
+    self.via_original_weights = {}
 
   def compute_via_fill_factors (self):
     """Set fill_factor on every polygon of a via layer that went through via array merging,
@@ -222,7 +330,11 @@ class all_polygons_list:
     for layernum, original_vias in self.via_originals.items():
       layer_polys = [poly for poly in self.polygons if poly.layernum == layernum]
       pieces = [np.column_stack((poly.pts_x, poly.pts_y)) for poly in layer_polys]
-      fill_factors, found_fraction = via_fill_factors(pieces, original_vias)
+      weights = self.via_original_weights.get(layernum)
+      fill_factors, found_fraction = via_fill_factors(pieces, original_vias, weights)
+      stored = weights is not None and any(w < 1.0 for w in weights)
+      if stored:
+        print(f'Via fill factors on layer {layernum}: from the fill factors stored on vias merged before')
       for poly, fill_factor in zip(layer_polys, fill_factors):
         poly.fill_factor = fill_factor
       # every bit of via area must end up in exactly one merged polygon
@@ -230,13 +342,36 @@ class all_polygons_list:
         print(f'Warning: via fill factors on layer {layernum} account for {100*found_fraction:.1f}% '
               f'of the original via area, expected 100%. Fill factors on this layer may be inaccurate.')
       # nothing merged, every fill factor 1.0: often the vias in the file are already merged
-      if len(layer_polys) == len(original_vias) and all(abs(f - 1.0) < 1e-6 for f in fill_factors):
+      if not stored and len(layer_polys) == len(original_vias) and all(abs(f - 1.0) < 1e-6 for f in fill_factors):
         unmerged_layers.append(layernum)
     if unmerged_layers:
       print(f'Note: via array merging did not merge any vias on layer(s) {", ".join(str(n) for n in unmerged_layers)}, '
             'all fill factors are 1.0 there. If the vias in this GDSII file are already merged (e.g. by '
-            'gds_prepare_for_EM or setupEM Tools > Simplify GDS), fill factor correction is not possible: '
-            'the original vias are not in the file, and the merged vias are treated as solid metal.')
+            'an older gds_prepare_for_EM or setupEM Tools > Simplify GDS), fill factor correction is not possible: '
+            'the original vias are not in the file, and the merged vias are treated as solid metal. '
+            'gds_prepare_for_EM 1.10.0 and newer stores the fill factor on each merged via.')
+
+  def print_layers (self, metals_list=None):
+    """Print what was read into which layer, for checking a model: per layer the stackup layer name(s), the
+    GDS layer (with the datatype of a layer that has one, e.g. 68/20), the layer id used in the code and the
+    number of polygons. Layers that are not in the stackup (ports, markers) have no name.
+    Args:
+        metals_list (metal_layers_list, optional): stackup layers, for the names
+    """
+    counts = {}
+    for poly in self.polygons:
+      counts[int(poly.layernum)] = counts.get(int(poly.layernum), 0) + 1
+    names = {}
+    if metals_list is not None:
+      for metal in metals_list.metals:
+        names.setdefault(int(metal.layernum), []).append(metal.name)
+        counts.setdefault(int(metal.layernum), 0)
+    rows = [(', '.join(names.get(number, [])) or '-', layer_text(number), str(number), str(counts[number]))
+            for number in sorted(counts, key=lambda n: (split_layer_id(n), n))]
+    header = ('Stackup layer', 'GDS layer', 'Layer id', 'Polygons')
+    widths = [max(len(row[i]) for row in rows + [header]) for i in range(4)]
+    for row in [header] + rows:
+      print('  '.join(text.ljust(width) for text, width in zip(row, widths)).rstrip())
 
   def append (self, poly):
     """Append one instance of gds_polygon
@@ -369,6 +504,8 @@ class all_polygons_list:
       self.polygons.append(polygon)
     for layernum, original_vias in another_polygons_list.via_originals.items():
       self.via_originals.setdefault(layernum, []).extend(original_vias)
+      weights = getattr(another_polygons_list, 'via_original_weights', {}).get(layernum, [1.0] * len(original_vias))
+      self.via_original_weights.setdefault(layernum, []).extend(weights)
     # also merge boundary information  
     self.bounding_box.merge(another_polygons_list.bounding_box)          
 
@@ -378,12 +515,12 @@ class all_polygons_list:
 
 
 def _store_layer_polygons (all_polygons, layerpolygons, target_layer):
-  """Convert raw gdspy polygon point arrays for one layer into gds_polygon objects,
+  """Convert raw polygon point arrays for one layer into gds_polygon objects,
   append them to all_polygons and update its per-layer bounding box.
 
   Args:
       all_polygons (all_polygons_list): running result, updated in place
-      layerpolygons (list of ndarray): raw gdspy polygon point arrays for this layer
+      layerpolygons (list of ndarray): raw polygon point arrays for this layer
       target_layer (int): layer number (offset already applied) to tag these polygons with
   """
 
@@ -395,7 +532,7 @@ def _store_layer_polygons (all_polygons, layerpolygons, target_layer):
   # Issue warning when very many polygons on layer
   numpoly = len(layerpolygons)
   if numpoly > 200:
-    print(f'Layer {target_layer} has {numpoly} polygons')
+    print(f'Layer {layer_text(target_layer)} has {numpoly} polygons')
     print(' ==> Consider via array merging by setting merge_polygon_size > 0')
 
   # iterate over layer polygons
@@ -427,29 +564,26 @@ def _store_layer_polygons (all_polygons, layerpolygons, target_layer):
     all_polygons.bounding_box.update(target_layer, xmin, xmax, ymin, ymax)
 
 
-def resolve_derived_layers (cell, derived_layers, layerlist, purposelist, layer_polygons_gds, layernumber_offset, all_polygons):
+def resolve_derived_layers (LPPpolylist, derived_layers, layerlist, purposelist, layer_polygons_gds, layernumber_offset, all_polygons):
   """Compute derived layers (boolean operations on other layers) and add requested ones to all_polygons.
 
   Derived layers are processed in dependency order (a derived layer that uses another derived
   layer as operand is computed after that operand). Operand layers that were not already
-  extracted as part of the requested layerlist are pulled from the GDSII cell on demand, so
+  extracted as part of the requested layerlist are pulled from the flattened cell on demand, so
   operands do not need to be requested individually. If a derived layer has a non-zero
   Oversize, the boolean result (or, with a single operand, that operand as-is) is grown
   (positive) or shrunk (negative) by that distance before being cached/stored.
 
   Args:
-      cell (gdspy.Cell): flattened top level cell being processed
+      LPPpolylist (dict): {(layer, datatype): list of ndarray} of the flattened top level cell
       derived_layers (derived_layers_list): derived layer definitions from util_stackup_reader
       layerlist (list of int): layer numbers explicitly requested for output
       purposelist (list of int): GDSII data types (purposes) to be processed
-      layer_polygons_gds (dict): {layer_num: list of ndarray} cache of raw gdspy polygons per
+      layer_polygons_gds (dict): {layer_num: list of ndarray} cache of raw polygons per
           layer, already populated for natively-extracted layers, updated in place with results
       layernumber_offset (int): offset applied to GDSII layer numbers, same as in read_gds
       all_polygons (all_polygons_list): running result, updated in place for requested derived layers
   """
-
-  # by_spec polygon lookup, used to pull operand layers that were not part of layerlist
-  LPPpolylist = cell.get_polygons(by_spec=True, depth=0)
 
   def get_layer_polygons (layernum):
     # already extracted (native layer from main loop, or previously computed derived layer)
@@ -457,12 +591,15 @@ def resolve_derived_layers (cell, derived_layers, layerlist, purposelist, layer_
       return layer_polygons_gds[layernum]
 
     # not yet extracted: treat as native GDSII layer and pull it on demand
-    layer_gds = layernum - layernumber_offset
+    # an operand with a Datatype (a layer id, see util_stackup_reader.layer_id) is read from that datatype only
+    number, datatype = split_layer_id(layernum)
+    layer_gds = number - layernumber_offset
+    datatypes = purposelist if datatype is None else [datatype]
     found_polygons = []
     for LPP in LPPpolylist:
       layer = LPP[0]
       purpose = LPP[1]
-      if (layer == layer_gds) and (purpose in purposelist):
+      if (layer == layer_gds) and (purpose in datatypes):
         found_polygons.extend(LPPpolylist[(layer, purpose)])
 
     layer_polygons_gds[layernum] = found_polygons
@@ -479,8 +616,8 @@ def resolve_derived_layers (cell, derived_layers, layerlist, purposelist, layer_
     result = operand_polygons[0]
     for next_operand in operand_polygons[1:]:
       if len(result) == 0 or len(next_operand) == 0:
-        # gdspy.boolean() cannot handle an empty operand (e.g. a layer with no polygons
-        # in this cell) and raises IndexError internally - apply the boolean identity instead
+        # an empty operand (e.g. a layer with no polygons in this cell): apply the boolean
+        # identity (gdspy's boolean, used before gdstk, raised IndexError on it)
         if operation == 'and':
           result = []
         elif operation == 'not':
@@ -488,13 +625,13 @@ def resolve_derived_layers (cell, derived_layers, layerlist, purposelist, layer_
         else:  # 'or'
           result = next_operand if len(result) == 0 else result
       else:
-        boolean_result = gdspy.boolean(result, next_operand, operation, max_points=199)
-        result = boolean_result.polygons if boolean_result is not None else []
+        result = _fracture(gdstk.boolean(result, next_operand, operation))
 
     # optionally grow (positive) or shrink (negative) the outline of the result
     if derived.oversize != 0 and len(result) > 0:
-      offset_result = gdspy.offset(result, derived.oversize, join='miter', tolerance=2, precision=0.001, join_first=False, max_points=199)
-      result = offset_result.polygons
+      # shrinking: join first (use_union), see merge_via_array(); growing separate pieces is already right
+      result = _fracture(gdstk.offset(result, derived.oversize, join='miter', tolerance=2, precision=0.001,
+                                      use_union=derived.oversize < 0))
 
     # cache result so later derived layers can use this derived layer as an operand
     layer_polygons_gds[target_layer] = result
@@ -505,7 +642,7 @@ def resolve_derived_layers (cell, derived_layers, layerlist, purposelist, layer_
 
 
 def merge_via_array (polygons, maxspacing):
-  """Used internally in processing data from gdspy, does not work on our own all_polygons_list class!
+  """Used internally on raw polygon point arrays, does not work on our own all_polygons_list class!
 
   Args:
       polygons (_type_): LPPpolylist data
@@ -521,12 +658,13 @@ def merge_via_array (polygons, maxspacing):
   
   offset = maxspacing/2 + 0.01
   
-  offsetpolygonset=gdspy.offset(polygons, offset, join='miter', tolerance=2, precision=0.001, join_first=False, max_points=199)
-  mergedpolygonset=gdspy.boolean(offsetpolygonset, None,"or", max_points=199)
-  mergedpolygonset=gdspy.offset(mergedpolygonset, -offset, join='miter', tolerance=2, precision=0.001, join_first=False, max_points=199)
-  
-  # offset and boolean return PolygonSet, we only need the list of polygons from that
-  return mergedpolygonset.polygons 
+  # The shrink joins its input first (use_union): a merged shape with holes is a keyhole polygon (a zero-width slit
+  # from the outline to each hole), and fracturing at 199 vertices splits a large one into pieces with shared
+  # edges. Shrunk polygon by polygon, a slit widens and a shared edge opens, each cutting a strip out of the via:
+  # a ring of vias came out cut open (gds2openEMS up to 0.7). Results are fractured at 199 vertices.
+  grown = _fracture(gdstk.offset([np.asarray(p) for p in polygons], offset, join='miter', tolerance=2, precision=0.001))
+  merged = _fracture(gdstk.boolean(grown, [], "or"))
+  return _fracture(gdstk.offset(merged, -offset, join='miter', tolerance=2, precision=0.001, use_union=True))
 
 
 def _shapely_polygons (geom):
@@ -567,14 +705,13 @@ def _best_island (shape, islands, tree):
   return best_index
 
 
-def _to_gdspy_points (polygon):
-  """shapely Polygon -> list of point arrays for gdspy, holes cut out with gdspy (keyholes)"""
+def _to_points (polygon):
+  """shapely Polygon -> list of point arrays, holes cut out with gdstk (keyholes)"""
   exterior = np.array(polygon.exterior.coords[:-1])
   if not polygon.interiors:
     return [exterior]
   holes = [np.array(ring.coords[:-1]) for ring in polygon.interiors]
-  result = gdspy.boolean([exterior], holes, "not", max_points=199)
-  return result.polygons if result is not None else []
+  return _fracture(gdstk.boolean([exterior], holes, "not"))
 
 
 def split_bridging_via_merges (merged, original_vias, above_islands, below_islands, maxspacing):
@@ -584,7 +721,9 @@ def split_bridging_via_merges (merged, original_vias, above_islands, below_islan
   Every connected region of the merged vias that overlaps more than one metal island above or
   below is built again: its vias are grouped by the (island above, island below) pair they land
   on, each group is merged on its own (same maxspacing), and the result is clipped to the overlap
-  of that island pair. Vias with no metal on a side that has metal elsewhere are kept unmerged.
+  of that island pair. Vias with metal on one side only (e.g. contacts on a layer that the stackup
+  doesn't have) are grouped by the island on that side, so they merge as they do next to no other
+  array. Vias with no metal on either side are kept unmerged.
   All other regions keep their merged polygons unchanged.
 
   Args:
@@ -597,7 +736,7 @@ def split_bridging_via_merges (merged, original_vias, above_islands, below_islan
   Returns:
       list of point arrays: merged vias
       int: number of merged via regions that were split
-      int: number of vias kept unmerged (no metal above or below)
+      int: number of vias kept unmerged (no metal above and none below)
   """
   if not merged or (not above_islands and not below_islands):
     return merged, 0, 0
@@ -634,34 +773,35 @@ def split_bridging_via_merges (merged, original_vias, above_islands, below_islan
       continue  # merged into a region that is kept as it is
     above = _best_island(via, above_islands, above_tree) if above_tree is not None else -1
     below = _best_island(via, below_islands, below_tree) if below_tree is not None else -1
-    if above is None or below is None:
+    if above is None and below is None:
       result.append(via_pts)  # floating via: keep unmerged
       unmatched += 1
     else:
-      groups.setdefault((above, below), []).append(via_pts)
+      # metal on one side only: grouped by that side's island (-1 on the other, as for a side not known)
+      groups.setdefault((-1 if above is None else above, -1 if below is None else below), []).append(via_pts)
 
   for (above, below), vias in groups.items():
     clip = above_islands[above] if above >= 0 else below_islands[below]
     if above >= 0 and below >= 0:
       clip = clip.intersection(below_islands[below])
-    clip_points = [pts for poly in _shapely_polygons(clip) for pts in _to_gdspy_points(poly)]
+    clip_points = [pts for poly in _shapely_polygons(clip) for pts in _to_points(poly)]
     if not clip_points:
       continue
-    clipped = gdspy.boolean(merge_via_array(vias, maxspacing), clip_points, "and", max_points=199)
-    if clipped is not None:
-      result.extend(clipped.polygons)
+    result.extend(_fracture(gdstk.boolean(merge_via_array(vias, maxspacing), clip_points, "and")))
 
   return result, len(bridging), unmatched
 
 
 
-def via_fill_factors (pieces, original_vias):
+def via_fill_factors (pieces, original_vias, weights=None):
   """Fill factor of each merged via polygon: the fraction of its area covered by the original,
   unmerged vias (1.0 for a single unmerged via, < 1 where merging filled the gaps between vias).
 
   Args:
       pieces (list of point arrays): merged via polygons, [[x1,y1],[x2,y2],...] each
       original_vias (list of point arrays): unmerged via polygons of the same layer
+      weights (list of float, optional): fill factor of each original via, < 1 for a via that was merged
+          before (its stored fill factor); its area counts with that weight. None: all 1.0
 
   Returns:
       list of float: fill factor per piece
@@ -672,38 +812,44 @@ def via_fill_factors (pieces, original_vias):
   # on the merged outline, vias split across pieces by max_points fracturing, and duplicate or
   # overlapping vias (unary_union counts shared area once, so the result never exceeds 1).
   originals = [make_valid(ShapelyPolygon(p)) for p in original_vias]
+  weights = np.ones(len(originals)) if weights is None else np.asarray(weights, dtype=float)
   tree = STRtree(originals)
   fill_factors = []
   covered_total = 0.0
   for piece_pts in pieces:
-    piece = make_valid(ShapelyPolygon(piece_pts))  # gdspy keyhole rings can be invalid
+    piece = make_valid(ShapelyPolygon(piece_pts))  # keyhole rings can be invalid
     if piece.area <= 1e-9:
       fill_factors.append(1.0)
       continue
-    nearby = [originals[i] for i in tree.query(piece, predicate='intersects')]
-    if not nearby:
+    nearby = tree.query(piece, predicate='intersects')
+    if len(nearby) == 0:
       # not a merge result (e.g. added by script after reading GDSII): solid via, not empty
       fill_factors.append(1.0)
       continue
-    covered = unary_union(nearby).intersection(piece).area
+    # per weight: overlapping vias of one weight count once
+    covered = sum(weight * unary_union([originals[i] for i in nearby if weights[i] == weight]).intersection(piece).area
+                  for weight in np.unique(weights[nearby]))
     covered_total += covered
     fill_factors.append(min(1.0, covered / piece.area))
 
-  via_area = unary_union(originals).area
+  via_area = sum(weight * unary_union([o for o, w in zip(originals, weights) if w == weight]).area
+                 for weight in np.unique(weights))
   return fill_factors, (covered_total / via_area if via_area > 0 else 1.0)
 
 
 
 # ----------- read GDSII file, return openEMS polygon list object -----------
 
-def read_gds(filename, layerlist, purposelist, metals_list, preprocess=False, merge_polygon_size=0, mirror=False, offset_x=0, offset_y=0, gds_boundary_layers=[], layernumber_offset=0, cellname="", derived_layers=None):
+def read_gds(filename, layerlist, purposelist=None, metals_list=None, preprocess=False, merge_polygon_size=0, mirror=False, offset_x=0, offset_y=0, gds_boundary_layers=[], layernumber_offset=0, cellname="", derived_layers=None):
   """
   Read GDSII file and return polygon list object.
 
   Args:
       filename (str): Input filename.
       layerlist (list of int): List of layer numbers to be processed.
-      purposelist (list of int): List of GDSII data types to be processed.
+      purposelist (list of int, optional): GDSII datatypes to read, for the layers without a Datatype in the
+          stackup and for port / marker layers. Defaults to [0]. A stackup layer with a Datatype is read from
+          that datatype, whatever this list says.
       metals_list (metal_layers_list): Instance of class `metal_layers_list` defined in `util_stackup_reader`.
       preprocess (bool, optional): Enable GDSII geometry preprocessing. Defaults to False.
       merge_polygon_size (float, optional): Enable via array merging when value is > 0.
@@ -722,80 +868,101 @@ def read_gds(filename, layerlist, purposelist, metals_list, preprocess=False, me
 
   if derived_layers is None:
     derived_layers = getattr(metals_list, 'derived_layers', None)
+  if purposelist is None:
+    purposelist = [0]
 
   if os.path.isfile(filename):
     print('Reading GDSII input file:', filename)
   
-    input_library = gdspy.GdsLibrary(infile=filename)
+    input_library = gdstk.read_gds(filename)
 
     if preprocess: 
       # obsolete, cutouts are handles safely downstream after flattening
       print('Ignoring obsolete pre-processing setting, no longer required')
 
-    # evaluate only first top level cell
-    toplevel_cell_list = input_library.top_level()
-    
-    # try to get cell named cellname, otherwise top level cell
-    cell = input_library.cells.get(cellname, toplevel_cell_list[0])
+    # the cell named cellname, otherwise the design cell (largest top-level cell, not $$$CONTEXT_INFO$$$)
+    cell = select_design_cell(input_library, cellname)
     
     all_polygons = all_polygons_list()
 
-    # cache of raw gdspy polygon arrays per layer number (offset applied), used to compute derived layers
+    # the file, cell and transform the polygons come from: a thermal model finds the thermal map next to the GDS
+    # file, and its coordinates hold only without mirror, offset or layer number offset
+    all_polygons.gds_source = {'filename': filename, 'cellname': cell.name, 'mirror': mirror,
+                               'offset_x': offset_x, 'offset_y': offset_y,
+                               'layernumber_offset': layernumber_offset}
+
+    # cache of raw polygon arrays per layer number (offset applied), used to compute derived layers
     layer_polygons_gds = {}
 
     # metal islands per set of metal layer numbers, for via array merging (each metal is next to two via layers)
     metal_islands_cache = {}
 
-    # flatten hierarchy below this cell
-    cell.flatten(single_layer=None, single_datatype=None, single_texttype=None)
+    # {GDS layer number: datatypes read}, for the note about datatypes that were not read
+    datatypes_read = {}
+
+    # flatten hierarchy below this cell, paths as polygons
+    flat_polygons = cell.get_polygons(include_paths=True)
 
     # optional mirror and translation of entire cell
-    for poly in cell.polygons:
+    for poly in flat_polygons:
       if mirror:
         # optional mirror
-        poly = poly.mirror(p1=[0,0],p2=[0,1])
+        poly.mirror((0, 0), (0, 1))
       if (offset_x != 0) or (offset_y != 0):
         # optional translation after mirror
-        poly = poly.translate(offset_x, offset_y)
+        poly.translate(offset_x, offset_y)
+
+    # polygons per layer-purpose pair, and the fill factors stored on vias merged before
+    LPPpolylist = _polygons_by_spec(flat_polygons)
+    LPPfillfactors = _fill_factors_by_spec(flat_polygons)
 
 
     # iterate over XML technology metal layers and (optional) dielectric layer boundary spec
-    extended_layer_list = layerlist
-    extended_layer_list.extend(gds_boundary_layers)
+    # each GDS layer number once: several stackup layers can use one GDS layer (e.g. MIM and MIM_DK on 36),
+    # and every polygon read is given to all of them later (getallbylayernumber); reading the layer again
+    # would put each polygon into the model twice. A new list: the caller's layerlist is not changed.
+    extended_layer_list = list(dict.fromkeys(list(layerlist) + list(gds_boundary_layers)))
 
     for layer_to_extract in extended_layer_list:
       
       # print ("Evaluating layer ", str(layer_to_extract))
 
       # get layers used in cell
-      used_layers = cell.get_layers()
+      used_layers = {layer for (layer, purpose) in LPPpolylist}
 
       # Note on layer numbers:
       # Used layer is the layer base number, layer_to_extract has the layer number offset from XML
       # For this file, the layernumber_offset applies ALWAYS
 
       # check if layer-to-extract is used in cell 
-      layer_to_extract_gds = layer_to_extract - layernumber_offset
+      # a stackup layer with a Datatype has a layer id that holds number and datatype (see
+      # util_stackup_reader.layer_id): it is read from that datatype only, all others from purposelist
+      layer_number, layer_datatype = split_layer_id(layer_to_extract)
+      layer_to_extract_gds = layer_number - layernumber_offset
+      layer_datatypes = purposelist if layer_datatype is None else [layer_datatype]
       if (layer_to_extract_gds in used_layers):  # use base layer number here to match GDSII
               
-        # iterate over layer-purpose pairs (by_spec=true)
-        # do not descend into cell references (depth=0)
-        LPPpolylist = cell.get_polygons(by_spec=True, depth=0)
-
+        # iterate over layer-purpose pairs
         for LPP in LPPpolylist:
           layer = LPP[0]   
           purpose = LPP[1]
           
           # now get polygons for this one layer-purpose-pair
-          if (layer==layer_to_extract_gds) and (purpose in purposelist):
+          if (layer==layer_to_extract_gds) and (purpose in layer_datatypes):
             layerpolygons = LPPpolylist[(layer, purpose)]
+            datatypes_read.setdefault(layer, set()).add(purpose)
 
             # optional via array merging, only for via layers
-            metal = metals_list.getbylayernumber(layer_to_extract) # this is the layer number with offset, to match XML stackup
+            metal = metals_list.getbylayernumber(layer_to_extract) if metals_list is not None else None # this is the layer number with offset, to match XML stackup
             if metal != None:
+              stored = LPPfillfactors[(layer, purpose)]
+              if metal.is_via and (merge_polygon_size > 0 or any(f is not None for f in stored)):
+                # keep the unmerged vias and the fill factors stored on vias merged before, for the optional
+                # fill factor correction in simulation setup
+                all_polygons.via_originals.setdefault(layer_to_extract, []).extend(layerpolygons)
+                all_polygons.via_original_weights.setdefault(layer_to_extract, []).extend(
+                  1.0 if f is None else f for f in stored)
               if (merge_polygon_size>0) and metal.is_via:
-                # keep the unmerged vias, for the optional fill factor correction in simulation setup
-                all_polygons.via_originals.setdefault(layer + layernumber_offset, []).extend(layerpolygons)
                 originals = layerpolygons
                 layerpolygons = merge_via_array (layerpolygons, merge_polygon_size)
 
@@ -803,8 +970,11 @@ def read_gds(filename, layerlist, purposelist, metals_list, preprocess=False, me
                 def neighbor_islands (neighbors):
                   layernums = tuple(sorted(set(int(n.layernum) for n in neighbors if n.is_metal)))
                   if layernums not in metal_islands_cache:
-                    polygons = [p for num in layernums for purp in purposelist
-                                for p in LPPpolylist.get((num - layernumber_offset, purp), [])]
+                    polygons = []
+                    for num in layernums:
+                      number, datatype = split_layer_id(num)
+                      for purp in (purposelist if datatype is None else [datatype]):
+                        polygons.extend(LPPpolylist.get((number - layernumber_offset, purp), []))
                     metal_islands_cache[layernums] = metal_islands(polygons)
                   return metal_islands_cache[layernums]
 
@@ -814,17 +984,29 @@ def read_gds(filename, layerlist, purposelist, metals_list, preprocess=False, me
                   print(f'Via array merging on {metal.name}: {num_split} merged via region(s) connected '
                         'different metal shapes above or below, split by metal connectivity')
                 if num_floating > 0:
-                  print(f'Via array merging on {metal.name}: {num_floating} via(s) without metal above or '
+                  print(f'Via array merging on {metal.name}: {num_floating} via(s) without metal above and '
                         'below kept unmerged')
 
             # cache raw polygons for this layer, so derived layers can use it as an operand
-            layer_polygons_gds[layer + layernumber_offset] = layerpolygons
+            layer_polygons_gds[layer_to_extract] = layerpolygons
 
-            _store_layer_polygons(all_polygons, layerpolygons, layer + layernumber_offset)
+            _store_layer_polygons(all_polygons, layerpolygons, layer_to_extract)
+
+    # shapes of a stackup layer's number on datatypes that were not read: say so, a wrong datatype is easy to miss
+    if metals_list is not None:
+      for number in sorted({split_layer_id(n)[0] - layernumber_offset for n in metals_list.getlayernumbers()}):
+        read = datatypes_read.get(number, set())
+        skipped = sorted(dt for (layer, dt) in LPPpolylist if layer == number and dt not in read)
+        if skipped:
+          names = ', '.join(sorted({m.name for m in metals_list.metals
+                                    if split_layer_id(m.layernum)[0] - layernumber_offset == number}))
+          read_text = ', '.join(f'{number}/{dt}' for dt in sorted(read)) or 'nothing'
+          skipped_text = ', '.join(f'{number}/{dt} ({len(LPPpolylist[(number, dt)])} polygons)' for dt in skipped)
+          print(f'Note: GDS layer {number} ({names}): read {read_text}; in the file but not read: {skipped_text}')
 
     # ----------- derived layers: boolean operations on other layers -----------
     if derived_layers is not None and len(derived_layers.derived_layers) > 0:
-      resolve_derived_layers(cell, derived_layers, layerlist, purposelist, layer_polygons_gds, layernumber_offset, all_polygons)
+      resolve_derived_layers(LPPpolylist, derived_layers, layerlist, purposelist, layer_polygons_gds, layernumber_offset, all_polygons)
 
     '''
     # Re-evaluate bounding box if we have a bounding box specified in GDS file and evaluation is requested

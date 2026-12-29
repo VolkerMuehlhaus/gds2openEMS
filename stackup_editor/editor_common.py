@@ -74,6 +74,7 @@ DIELECTRIC_VIA_COLOR = QColor(230, 200, 130, 100)
 # via-style box labels sit near the box's upper end: text baseline this many px below
 # the top edge (about one line of the default font)
 VIA_LABEL_TOP_OFFSET = 14
+LABEL_CHAR_WIDTH = 6.5      # estimated width of one label character in pixels (see compute_stackup_layout)
 
 # a Reference=<metal>-anchored dielectric-fill Layer (see fill_layers_by_ref_metal in
 # compute_stackup_layout()) whose real z-range genuinely overlaps another real conductor/
@@ -120,15 +121,32 @@ def epsilon_to_color(erel, transparency):
     return QColor(r, g, b, transparency)
 
 
+def format_decimals(value, decimals):
+    """value with at most this many decimals, trailing zeros dropped: 4.1, 3.95, 2 (not 4.10, 2.00)."""
+    text = f'{value:.{decimals}f}'.rstrip('0').rstrip('.')
+    return '0' if text == '-0' else text
+
+
+def format_um(value, decimals=4):
+    """A height or distance in µm for the stackup preview: at most 4 decimals, trailing zeros dropped."""
+    return format_decimals(value, decimals) + 'µm'
+
+
 def default_stackup_dielectric_label(dielectric, material):
-    material_string = f'εr={material.eps:.1f}'
+    material_string = f'εr={format_decimals(material.eps, 2)}'
     if material.sigma > 1e-3:
         material_string = material_string + f' σ={material.sigma:.1f}'
-    material_string = material_string + f'\n{dielectric.thickness:.2f}µm'
+    material_string = material_string + '\n' + format_um(dielectric.thickness)
     return material_string
 
 
+# the mark of a layer for thermal models only (Type="thermal", stackup format 4.0) in the Stackup Preview
+THERMAL_ONLY_MARK = "thermal only"
+
+
 def default_stackup_metal_label(metal, material, is_sheet):
+    if getattr(metal, "is_thermal", False):
+        return ""   # no EM value: the drawing marks it THERMAL_ONLY_MARK
     if is_sheet:
         # sheet Rs is given in Ohm (per square) - same mΩ/Ω formatting as below
         if material.Rs < 1:
@@ -182,7 +200,7 @@ class _LinearInterpExtrapolate:
 
 # ---------- POP UP WINDOW TO SHOW STACKUP ------------------
 
-def _build_dielectric_tooltip(dielectric, overlap_partner_names=None):
+def _build_dielectric_tooltip(dielectric, overlap_partner_names=None, priority_notes=None):
     tooltip = (
         f"{dielectric.name}\n"
         f"Type: Dielectric\n"
@@ -191,28 +209,81 @@ def _build_dielectric_tooltip(dielectric, overlap_partner_names=None):
         f"Zmax: {dielectric.zmax:.4f} µm\n"
         f"Thickness: {dielectric.thickness:.4f} µm"
     )
+    if getattr(dielectric, "priority", 0):
+        # where dielectrics overlap, the higher Priority wins (stackup reader 1.11.0)
+        tooltip += f"\nPriority: {dielectric.priority}"
     if overlap_partner_names:
         # see dielectric_layers_list.find_z_overlap_pairs() / InteractiveRegionItem's
         # always-on red dashed outline - names exactly what this slab conflicts with,
         # so clicking the highlighted shape immediately explains why it's highlighted
         tooltip += "\n⚠ Overlaps: " + ", ".join(overlap_partner_names)
+    for note in priority_notes or []:
+        # an overlap with another dielectric of different Priority: which one keeps the overlap
+        tooltip += "\n" + note
     return tooltip
 
 
 def _build_layer_tooltip(metal):
     lines = [
-        f"{metal.name} (GDSII layer {metal.layernum})",
+        f"{metal.name} (GDSII layer {stackup_reader.layer_text(metal.layernum)})",
         f"Type: {metal.type.capitalize()}",
         f"Material: {metal.material}",
         f"Zmin: {metal.zmin:.4f} µm",
         f"Zmax: {metal.zmax:.4f} µm",
     ]
+    if getattr(metal, "is_thermal", False):
+        lines.insert(2, "Only in thermal models, EM models leave it out")
     if not metal.is_sheet:
         lines.append(f"Thickness: {metal.thickness:.4f} µm")
+        if getattr(metal, "priority", 0):
+            # where volumes overlap, the higher Priority wins (stackup reader 1.11.0)
+            lines.append(f"Priority: {metal.priority}")
     return "\n".join(lines)
 
 
-def _find_intruded_dielectrics(candidates_above, metal):
+# heights closer than this (µm) are the same height in the stackup preview: what its labels, with 4 decimals,
+# would show as a difference of 0 is drawn as 0
+Z_SNAP = 5e-5
+
+
+def _snapped_heights(dielectrics, layers):
+    """Heights of dielectrics and layers for drawing, free of rounding noise.
+
+    A height that comes from a chain of References (layer on layer on layer) differs by about 1e-13 µm from the
+    same height that comes from the dielectric thicknesses. Without this, a metal that ends at the top of its
+    dielectric would count as reaching into the next one. Heights closer than Z_SNAP become one value, the one of
+    a dielectric if there is one. The stackup itself is not changed.
+
+    Returns:
+        dict: {id(element): (zmin, zmax)}
+    """
+    boundaries = {z for d in dielectrics for z in (d.zmin, d.zmax)}
+    heights = sorted(boundaries | {z for layer in layers for z in (layer.zmin, layer.zmax)})
+    snapped = {}
+    start = 0
+    for n in range(1, len(heights) + 1):
+        if n == len(heights) or heights[n] - heights[start] >= Z_SNAP:
+            group = heights[start:n]
+            value = next((z for z in group if z in boundaries), group[0])
+            snapped.update((z, value) for z in group)
+            start = n
+    return {id(element): (snapped[element.zmin], snapped[element.zmax]) for element in [*dielectrics, *layers]}
+
+
+class _OutsideRow:
+    """Stand-in for a dielectric in compute_stackup_layout(): the rows of the metals on top of the uppermost
+    dielectric or below the lowest one. It takes space in the drawing like a dielectric, but is not drawn.
+
+    Args:
+        name (str): name of the dielectric next to it, so that the metals start at the same x position
+        metals (list of metal_layer): conductors and sheets of these rows, bottom up
+    """
+    def __init__(self, name, metals):
+        self.name = name
+        self.metals = metals
+
+
+def _find_intruded_dielectrics(candidates_above, zmin, zmax, own_top):
     """Classify which dielectric_shape(s) above a metal's own dielectric its real zmax
     reaches into, for drawing the "straddling boundary" overlay - a metal is allowed to
     legitimately extend past its own dielectric's zmax (see
@@ -223,33 +294,33 @@ def _find_intruded_dielectrics(candidates_above, metal):
             for every dielectric above the metal's own, in bottom-up screen order, already
             chiplet/interposer-scoped (a slice of the same list compute_stackup_layout()
             itself iterates, so scoping is inherited for free).
-        metal (metal_layer): the intruding metal (its real, resolved .zmax).
+        zmin, zmax (float): heights of the intruding metal.
+        own_top (float): zmax of the dielectric the metal starts in.
 
     Returns:
         (intruded, truncated): intruded is an ordered list of (dielectric_shape, fraction)
-        - fraction=1.0 for a dielectric band metal.zmax fully consumes, a real 0<fraction<=1
-        for the final, partially-entered band. truncated is True if metal.zmax reaches past
+        - fraction=1.0 for a dielectric band zmax fully consumes, a real 0<fraction<=1
+        for the final, partially-entered band. truncated is True if zmax reaches past
         even the topmost candidate's zmax (nothing left above to draw into).
     """
     intruded = []
     for shape in candidates_above:
-        d = shape['dielectric']
-        if metal.zmin >= d.zmax - 1e-6:
+        if zmin >= shape['zmax'] - 1e-6:
             # metal's real material doesn't touch this candidate at all - it already starts
             # past it (e.g. a Reference=<metal>-anchored fill layer whose own real zmin
             # lands further up than its Reference metal's own home dielectric, skipping one
             # or more dielectrics in between entirely) - not "fully consumed", just skipped
             continue
-        if metal.zmax >= d.zmax:
+        if zmax <= shape['zmin']:
+            return intruded, False
+        if zmax >= shape['zmax']:
             intruded.append((shape, 1.0))
             continue
-        if metal.zmax > d.zmin:
-            fraction = (metal.zmax - d.zmin) / (d.zmax - d.zmin)
-            intruded.append((shape, fraction))
+        fraction = (zmax - shape['zmin']) / (shape['zmax'] - shape['zmin'])
+        intruded.append((shape, fraction))
         return intruded, False
-    # loop exhausted every candidate without finding a final (partial) band - metal.zmax
-    # reaches past even the topmost visible dielectric
-    return intruded, True
+    # no final (partial) band: cut off if it reaches past everything shown, not if it ends at the top
+    return intruded, zmax > max([own_top] + [shape['zmax'] for shape in candidates_above])
 
 
 def _resolve_real_position(dielectric_shapes, z_value):
@@ -278,9 +349,9 @@ def _resolve_real_position(dielectric_shapes, z_value):
         _find_intruded_dielectrics' own `truncated` flag is for, not this function).
     """
     for shape in dielectric_shapes:
-        d = shape['dielectric']
-        if d.zmin - 1e-6 <= z_value < d.zmax + 1e-6:
-            fraction = (z_value - d.zmin) / (d.zmax - d.zmin) if d.zmax > d.zmin else 0.0
+        zmin, zmax = shape['zmin'], shape['zmax']
+        if zmin - 1e-6 <= z_value < zmax + 1e-6:
+            fraction = (z_value - zmin) / (zmax - zmin) if zmax > zmin else 0.0
             fraction = max(0.0, min(1.0, fraction))
             return shape, shape['screen_y'] + shape['screen_h'] * fraction
     return None, None
@@ -351,6 +422,11 @@ def compute_stackup_layout(materials_list, dielectrics_list, metals_list, width,
     """
     draw_calls = []
     interactive_entries = []
+    # (xmetal, ymetal, wmetal, text height, name with layer number, name, material label) of each metal and
+    # sheet row, and (x, y, w, h) of each box that stands in a via lane (vias, drawn dielectrics, fill
+    # layers): the row labels are placed last, clear of the boxes that pass their row
+    row_labels = []
+    lane_boxes = []
     # (metal, xmetal, wmetal, intruded, truncated, metal_entry) queued by the "last metal"
     # block below when a metal's real zmax pokes past its own dielectric's zmax - drawn only
     # after the main per-dielectric loop below, once every dielectric_shape's screen_y/screen_h
@@ -381,6 +457,35 @@ def compute_stackup_layout(materials_list, dielectrics_list, metals_list, width,
         visible_layers = set(chiplet_groups.interposer_layers) | set(active_chiplet.layers)
         dielectrics_source = [d for d in dielectrics_list.dielectrics if d in visible_dielectrics]
 
+    # all heights below come from here
+    heights = _snapped_heights(dielectrics_list.dielectrics, metals_list.metals)
+
+    def zlo(element):
+        return heights[id(element)][0]
+
+    def zhi(element):
+        return heights[id(element)][1]
+
+    # conductors and sheets on top of the uppermost dielectric or below the lowest one get rows of their own
+    # there. Below means starting below: such a metal may reach up into the stack.
+    rows_below, rows_above = None, None
+    outside_ids = set()
+    if dielectrics_source:
+        lowest = min(dielectrics_source, key=zlo)
+        uppermost = max(dielectrics_source, key=zhi)
+        bottom, top = zlo(lowest), zhi(uppermost)
+        planar = sorted((m for m in metals_list.metals if (m.is_metal or m.is_sheet)
+                         and (visible_layers is None or m in visible_layers)), key=zlo)
+        below = [m for m in planar if zlo(m) < bottom]
+        above = [m for m in planar if zlo(m) >= top]
+        outside_ids = {id(m) for m in below + above}
+        if below:
+            rows_below = _OutsideRow(lowest.name, below)
+            heights[id(rows_below)] = (zlo(below[0]), bottom)
+        if above:
+            rows_above = _OutsideRow(uppermost.name, above)
+            heights[id(rows_above)] = (top, max(zhi(m) for m in above))
+
     def entry_chiplet_id(dielectric_or_metal):
         # None (interposer) unless this element is part of the currently active chiplet's
         # own subtree - deliberately checked by identity against the active chiplet's own
@@ -403,6 +508,70 @@ def compute_stackup_layout(materials_list, dielectrics_list, metals_list, width,
     for a, b in dielectrics_list.find_z_overlap_pairs():
         overlap_partners_by_name.setdefault(a.name, []).append(b.name)
         overlap_partners_by_name.setdefault(b.name, []).append(a.name)
+
+    # dielectrics that overlap with a different Priority (an intended overlap, the higher one keeps it, e.g. a
+    # die inside mold compound): both show their Priority in the label, and the tooltip names the winner
+    priority_notes_by_name = {}
+    find_priority_pairs = getattr(dielectrics_list, "find_priority_overlap_pairs", None)
+    for winner, loser in (find_priority_pairs() if find_priority_pairs is not None else []):
+        priority_notes_by_name.setdefault(winner.name, []).append(
+            f"Overlaps {loser.name}: {winner.name} keeps the overlap (higher Priority)")
+        priority_notes_by_name.setdefault(loser.name, []).append(
+            f"Overlaps {winner.name}: {winner.name} keeps the overlap (higher Priority)")
+
+    # A layer whose zmin is in the z range of two overlapping dielectrics is registered in both
+    # (register_metals_inside()). It is drawn once: in the dielectric its Reference chain starts from, else in
+    # the one with the highest Priority. With equal Priority (an overlap marked as a problem) it stays in both.
+    def _reference_root(metal):
+        seen = set()
+        name = getattr(metal, "reference", None)
+        while name and name not in seen:
+            seen.add(name)
+            layer = metals_list.getbylayername(name)
+            if layer is None:
+                return name   # a Dielectric's name
+            name = getattr(layer, "reference", None)
+        return None
+
+    row_dielectrics = set()     # drawn dielectrics shown in a metal's row (see planar_metals_shown)
+    # dielectrics anchored to a metal (Reference = a metal: passivation above or beside it) have their own place
+    fill_layer_ids = {id(layer) for layer in metals_list.metals
+                      if layer.is_dielectric and layer.reference
+                      and metals_list.getbylayername(layer.reference) is not None}
+    holders_by_metal = {}
+    for dielectric in dielectrics_source:
+        for metal in dielectric.metals_inside:
+            holders_by_metal.setdefault(id(metal), []).append(dielectric)
+    # only the layers of metals_list are drawn: an EM window leaves out the layers for thermal models only,
+    # which the dielectrics still hold
+    listed_ids = {id(metal) for metal in metals_list.metals}
+
+    def planar_metals_shown(dielectric):
+        if isinstance(dielectric, _OutsideRow):
+            return dielectric.metals
+        shown = []
+        for metal in dielectric.get_planar_metals_inside():
+            if id(metal) in outside_ids or id(metal) not in listed_ids:
+                continue
+            holders = holders_by_metal.get(id(metal), [dielectric])
+            if len(holders) > 1:
+                root = _reference_root(metal)
+                if any(holder.name == root for holder in holders):
+                    if dielectric.name != root:
+                        continue
+                elif getattr(dielectric, "priority", 0) < max(getattr(h, "priority", 0) for h in holders):
+                    continue
+            shown.append(metal)
+            # a drawn dielectric with the z range of this metal (e.g. field oxide at the level of Activ) lies
+            # beside it, not above or below: it gets a place in the metal's row, not a box in a via lane
+            if metal.is_metal:
+                for layer in dielectric.metals_inside:
+                    if (layer.is_dielectric and layer not in shown and id(layer) not in fill_layer_ids
+                            and (visible_layers is None or layer in visible_layers)
+                            and abs(zlo(layer) - zlo(metal)) < 0.001 and abs(zhi(layer) - zhi(metal)) < 0.001):
+                        shown.append(layer)
+                        row_dielectrics.add(layer)
+        return shown
 
     # utility: flip y to have y=0 at bottom
     def flipy(y):
@@ -428,9 +597,11 @@ def compute_stackup_layout(materials_list, dielectrics_list, metals_list, width,
         rect = QRect(x, y - h, w, h)
         draw_calls.append(("drawText", (rect, Qt.AlignVCenter | Qt.AlignRight, text)))
 
-    def drawText_left(x, y, w, h, text):
+    def drawText_left(x, y, w, h, text, clip=True):
+        # clip=False: text longer than w (e.g. a wider font on Linux) runs past the box instead of being cut off
         rect = QRect(x, y - h, w, h)
-        draw_calls.append(("drawText", (rect, Qt.AlignVCenter | Qt.AlignLeft, text)))
+        flags = Qt.AlignVCenter | Qt.AlignLeft | (Qt.TextFlag(0) if clip else Qt.TextDontClip)
+        draw_calls.append(("drawText", (rect, flags, text)))
 
     # other chiplets sharing the active one's branch point (interposer dielectric) -
     # non-empty exactly when there's a sibling chiplet not currently shown, which is
@@ -492,9 +663,12 @@ def compute_stackup_layout(materials_list, dielectrics_list, metals_list, width,
             # fill/via layer (chained Reference - not observed in this workspace) - leave on
             # the old via/z_to_y path untouched
             continue
-        same_range = (abs(candidate.zmin - target_metal.zmin) < _FILL_EPSILON
-                      and abs(candidate.zmax - target_metal.zmax) < _FILL_EPSILON)
-        extends_beyond = candidate.zmax > target_metal.zmax + _FILL_EPSILON
+        same_range = (abs(zlo(candidate) - zlo(target_metal)) < _FILL_EPSILON
+                      and abs(zhi(candidate) - zhi(target_metal)) < _FILL_EPSILON)
+        # only if it touches the metal: a layer further up (e.g. LBE, with a Reference to some sheet far below it
+        # because the stackup was turned upside down for a flip chip) is not around this metal
+        extends_beyond = (zhi(candidate) > zhi(target_metal) + _FILL_EPSILON
+                          and zlo(candidate) <= zhi(target_metal) + _FILL_EPSILON)
         if not (same_range or extends_beyond):
             continue  # some other shape (e.g. extends only below the metal) - not handled
                       # yet, leave on the old via/z_to_y path
@@ -510,27 +684,45 @@ def compute_stackup_layout(materials_list, dielectrics_list, metals_list, width,
     # sits in the file - so reordering it there (e.g. Move Up/Down in the Dielectric
     # Stack tab) must not change where it's drawn here, even though it does change
     # dielectrics_list.dielectrics' own array order
-    dielectrics_bottom_up = sorted(dielectrics_source, key=lambda d: d.zmin)
+    # dielectrics that start at the same height (overlapping ones, e.g. a die inside mold compound): the one
+    # that reaches higher is drawn above, as it lies around and above the other
+    dielectrics_bottom_up = sorted(dielectrics_source, key=lambda d: (zlo(d), zhi(d)))
+    if rows_below is not None:
+        dielectrics_bottom_up.insert(0, rows_below)
+    if rows_above is not None:
+        dielectrics_bottom_up.append(rows_above)
     for dielectric in dielectrics_bottom_up:  # bottom up
         setPen(penBlack)
 
-        metals_inside = dielectric.get_planar_metals_inside()
+        metals_inside = planar_metals_shown(dielectric)
         # get number of unique zmin values in that list
         zmin_list = []
         for metal in metals_inside:
-            if not metal.zmin in zmin_list:
-                zmin_list.append(metal.zmin)
+            if not zlo(metal) in zmin_list:
+                zmin_list.append(zlo(metal))
         metals_count = len(zmin_list)
 
         # first metal not aligned with dielectric?
         if len(metals_inside) > 0:
-            if metals_inside[0].zmin > dielectric.zmin:
+            if zlo(metals_inside[0]) > zlo(dielectric):
                 metals_count = metals_count + 0.5
 
         parts = max(1, metals_count)
         dielectric_shape = {}
         dielectric_shape['name'] = dielectric.name
         dielectric_shape['dielectric'] = dielectric
+        dielectric_shape['zmin'] = zlo(dielectric)
+        dielectric_shape['zmax'] = zhi(dielectric)
+
+        if isinstance(dielectric, _OutsideRow):
+            # the topmost metal box needs half a part, the gap above it is only for a metal that ends below
+            # the dielectric
+            gap_above = dielectric is rows_below and not any(zhi(m) >= zhi(dielectric) for m in metals_inside)
+            dielectric_shape['numparts'] = metals_count if gap_above else metals_count - 0.5
+            total_parts = total_parts + dielectric_shape['numparts']
+            dielectric_shapes.append(dielectric_shape)
+            continue
+
         dielectric_shape['numparts'] = parts
 
         materialname = dielectric.material
@@ -557,8 +749,19 @@ def compute_stackup_layout(materials_list, dielectrics_list, metals_list, width,
     w = xmax - xmin
 
     # we need to store data for original z position and the displayed y position
-    stored_z = np.array([0])
+    stored_z = np.array([dielectric_shapes[0]['zmin'] if dielectric_shapes else 0])
     stored_y = np.array([ymin])
+    # Where a metal lies directly on another one, this height is drawn at two places: the top of the lower box
+    # and, with a gap, the bottom of the upper box. stored_y has the lower one, upper_y the upper one: that is
+    # where a via that ends at this height has its top.
+    upper_y = {}
+
+    def store_height(z, y):
+        nonlocal stored_z, stored_y
+        if z not in stored_z:
+            stored_z = np.append(stored_z, z)
+            stored_y = np.append(stored_y, y)
+        upper_y[z] = max(y, upper_y.get(z, y))
 
     for di, dielectric_shape in enumerate(dielectric_shapes):
         h = part_height * dielectric_shape['numparts']
@@ -567,19 +770,25 @@ def compute_stackup_layout(materials_list, dielectrics_list, metals_list, width,
         dielectric_shape['screen_y'] = y
         dielectric_shape['screen_h'] = h
         dielectric = dielectric_shape['dielectric']
-        color = dielectric_shape['color']
-        material = dielectric_shape['material']
+        outside = isinstance(dielectric, _OutsideRow)
+        color = dielectric_shape.get('color')
+        material = dielectric_shape.get('material')
 
-        if material is not None:
+        if outside:
+            h = int(h)
+            dielectric_shape['screen_h'] = h
+        elif material is not None:
             material_string = dielectric_label_fn(dielectric, material)
+            if dielectric.name in priority_notes_by_name:
+                material_string += f'\nPriority {getattr(dielectric, "priority", 0)}'
         else:
             material_string = 'INVALID MATERIAL REFERENCE: ' + dielectric.material
 
         # adaptive left margin for this dielectric's metal boxes/side-labels: the
         # dielectric name is drawn at xmin+5, and the per-metal "distance to
-        # boundary" labels below default to starting at xmetal-60 - for a short
+        # boundary" labels below default to starting at xmetal-90 - for a short
         # name (the common case, e.g. "SiO2"/"EPI") that's already well clear of
-        # the default xmin+120 metal-box margin, but a longer name (e.g. an
+        # the default xmin+150 metal-box margin, but a longer name (e.g. an
         # auto-generated chiplet dielectric name) can run into that label and
         # visually merge with it, especially in a short slab with few rows where
         # the name's own vertically-centered position lands on the same row as
@@ -592,30 +801,31 @@ def compute_stackup_layout(materials_list, dielectrics_list, metals_list, width,
         # requires one and otherwise crashes the process outright (not a
         # catchable Python exception).
         name_width = len(dielectric.name) * 7 + 10
-        metal_box_left_margin = max(120, name_width + 75)
+        metal_box_left_margin = max(150, name_width + 105)
         extra_margin = metal_box_left_margin - 120
 
-        setPen(penBlack)
-        setBrush(color)
-        drawRect(xmin, flipy(y), w, -h)
-        interactive_entries.append({
-            "kind": "dielectric",
-            "key": dielectric.name,
-            "rect": QRectF(xmin, flipy(y), w, -h).normalized(),
-            "ref": dielectric,
-            "tooltip": _build_dielectric_tooltip(dielectric, overlap_partners_by_name.get(dielectric.name)),
-            "chiplet_id": entry_chiplet_id(dielectric),
-            "has_overlap": dielectric.name in overlap_partners_by_name,
-        })
-        drawText_left(xmin + 5, flipy(y), w, h, dielectric.name)
-        drawText_right(xmin, flipy(y), w - 5, h, material_string)
+        if not outside:
+            setPen(penBlack)
+            setBrush(color)
+            drawRect(xmin, flipy(y), w, -h)
+            interactive_entries.append({
+                "kind": "dielectric",
+                "key": dielectric.name,
+                "rect": QRectF(xmin, flipy(y), w, -h).normalized(),
+                "ref": dielectric,
+                "tooltip": _build_dielectric_tooltip(dielectric, overlap_partners_by_name.get(dielectric.name),
+                                                     priority_notes_by_name.get(dielectric.name)),
+                "chiplet_id": entry_chiplet_id(dielectric),
+                "has_overlap": dielectric.name in overlap_partners_by_name,
+            })
+            drawText_left(xmin + 5, flipy(y), w, h, dielectric.name)
+            drawText_right(xmin, flipy(y), w - 5, h, material_string)
 
-        if not dielectric.zmax in stored_z:
-            stored_z = np.append(stored_z, dielectric.zmax)
-            stored_y = np.append(stored_y, y + h)
+        if dielectric is not rows_above:   # the end of that row is not a height, its metals store theirs
+            store_height(zhi(dielectric), y + h)
 
         # get metals inside this dielectric
-        metals_inside = dielectric.get_planar_metals_inside()
+        metals_inside = planar_metals_shown(dielectric)
         # height for one dielectric segment including one metal is part_height
         if len(metals_inside) > 0:
 
@@ -626,7 +836,7 @@ def compute_stackup_layout(materials_list, dielectrics_list, metals_list, width,
             same_zmin_slot = []  # (slot index, group size) per metals_inside entry
             group_start = 0
             for n in range(1, len(metals_inside) + 1):
-                if n == len(metals_inside) or abs(metals_inside[n].zmin - metals_inside[group_start].zmin) >= 0.001:
+                if n == len(metals_inside) or abs(zlo(metals_inside[n]) - zlo(metals_inside[group_start])) >= 0.001:
                     for i in range(n - group_start):
                         same_zmin_slot.append((i, n - group_start))
                     group_start = n
@@ -639,7 +849,7 @@ def compute_stackup_layout(materials_list, dielectrics_list, metals_list, width,
                 setPen(penBlack)
 
                 # check if metal is aligned with dielectric zmin
-                elevation = metal.zmin - dielectric.zmin
+                elevation = zlo(metal) - zlo(dielectric)
                 if n == 0 and (abs(elevation) > 0.001):
                     # draw some vertical offset, not aligned with dielectric
                     ymetal = ymetal + part_height * 0.5  # slight offset
@@ -652,7 +862,7 @@ def compute_stackup_layout(materials_list, dielectrics_list, metals_list, width,
 
                 if n < len(metals_inside) - 1:
                     next_metal = metals_inside[n + 1]
-                    if abs(next_metal.zmin - metal.zmin) < 0.001:
+                    if abs(zlo(next_metal) - zlo(metal)) < 0.001:
                         next_at_same_zmin = True
                         xmetal = xmin + metal_box_left_margin
                         wmetal = int(w / 2) - 100 - extra_margin
@@ -666,13 +876,13 @@ def compute_stackup_layout(materials_list, dielectrics_list, metals_list, width,
                 # list entry, which for a same-zmin sibling would wrongly give 0
                 next_metal_above = None
                 for candidate in metals_inside[n + 1:]:
-                    if abs(candidate.zmin - metal.zmin) >= 0.001:
+                    if abs(zlo(candidate) - zlo(metal)) >= 0.001:
                         next_metal_above = candidate
                         break
 
                 if n > 0:
                     previous_metal = metals_inside[n - 1]
-                    if abs(previous_metal.zmin - metal.zmin) < 0.001:
+                    if abs(zlo(previous_metal) - zlo(metal)) < 0.001:
                         xmetal = xmin + int(w / 2) + 20
                         wmetal = int(w / 2) - 100
                         previous_at_same_zmin = True
@@ -705,12 +915,27 @@ def compute_stackup_layout(materials_list, dielectrics_list, metals_list, width,
                 own_dielectric_top = None
                 metal_intrudes = False
                 if next_metal_above is None:
-                    dz = dielectric.zmax - metal.zmax
+                    dz = zhi(dielectric) - zhi(metal)
                     own_dielectric_top = dielectric_shape['screen_y'] + dielectric_shape['screen_h']
                     metal_intrudes = dz < 0
 
+                # height of the box of a metal that is not a sheet. A metal that ends at the top of its
+                # dielectric is drawn up to that edge, not with a gap above it.
+                box_height = part_height / 2
+                if dz == 0 and not metal.is_sheet:
+                    box_height = own_dielectric_top - ymetal
+
                 material = materials_list.get_by_name(metal.material)
-                if material is not None:
+                if metal in row_dielectrics and material is not None:
+                    # a drawn dielectric beside a metal of the same z range: a box like the metal's, in the
+                    # color of a dielectric box in a via lane
+                    height_box = box_height
+                    label_string = via_label_suffix_fn(metal, material).strip()
+                    override_color = None
+                    metal_fill_color = override_color if override_color is not None else DIELECTRIC_VIA_COLOR
+                    setBrush(metal_fill_color)
+                    drawRect(xmetal, flipy(ymetal), wmetal, -int(height_box))
+                elif material is not None:
                     if metal.is_sheet:
                         # sheet metal that is simulated with zero extrusion
                         # (named height_box, not height, to avoid shadowing the
@@ -719,7 +944,7 @@ def compute_stackup_layout(materials_list, dielectrics_list, metals_list, width,
                         label_string = metal_label_fn(metal, material, True)
                     else:
                         # regular extruded metal
-                        height_box = part_height / 2
+                        height_box = box_height
                         label_string = metal_label_fn(metal, material, False)
 
                     # the box for this metal
@@ -735,18 +960,21 @@ def compute_stackup_layout(materials_list, dielectrics_list, metals_list, width,
                     # reserved PEC keyword: valid (no <Materials> entry needed/expected -
                     # materials_list.get_by_name() deliberately returns None for it), draw as
                     # an ideal conductor instead of falling into the invalid-reference case below
-                    height_box = 3 if metal.is_sheet else part_height / 2
+                    height_box = 3 if metal.is_sheet else box_height
                     metal_fill_color = PEC_MATERIAL_COLOR
                     setBrush(metal_fill_color)
                     drawRect(xmetal, flipy(ymetal), wmetal, -int(height_box))
                     label_string = 'PEC (ideal conductor)'
                 else:
                     # material assignment is invalid
-                    height_box = part_height / 2
+                    height_box = box_height
                     metal_fill_color = INVALID_MATERIAL_COLOR
                     setBrush(metal_fill_color)
                     drawRect(xmetal, flipy(ymetal), wmetal, -int(height_box))
                     label_string = 'INVALID MATERIAL REFERENCE: ' + metal.material
+                if getattr(metal, "is_thermal", False):
+                    # a layer for thermal models only: marked (an EM window doesn't show it at all)
+                    label_string = THERMAL_ONLY_MARK + (", " + label_string if label_string else "")
 
                 interactive_entries.append({
                     "kind": "layer",
@@ -807,7 +1035,7 @@ def compute_stackup_layout(materials_list, dielectrics_list, metals_list, width,
                                fill_layer.name)
                     same_range_entries.append((same_x, same_w, interactive_entries[-1]))
 
-                name_string = f"{metal.name} ({metal.layernum})"
+                name_string = f"{metal.name} ({stackup_reader.layer_text(metal.layernum)})"
                 if crowded:
                     # narrow slot: give up detail until the text fits - the material
                     # label first, then the layer number, then shorten the name itself.
@@ -829,7 +1057,7 @@ def compute_stackup_layout(materials_list, dielectrics_list, metals_list, width,
                                 member_label = 'PEC (ideal conductor)'
                             else:
                                 member_label = 'INVALID MATERIAL REFERENCE: ' + member.material
-                            member_name = f"{member.name} ({member.layernum})"
+                            member_name = f"{member.name} ({stackup_reader.layer_text(member.layernum)})"
                             if _text_width(member_name) > available:
                                 level = 2
                             elif _text_width(member_name) + _text_width(member_label) > available:
@@ -843,14 +1071,11 @@ def compute_stackup_layout(materials_list, dielectrics_list, metals_list, width,
                         max_chars = int((available - 10) / 6)
                         if len(name_string) > max_chars:
                             name_string = name_string[:max(1, max_chars - 1)] + "…"
-                setPen(penBlack)
-                drawText_left(xmetal + 10, flipy(ymetal), wmetal, part_height / 2, name_string)
-                setPen(penGray)
-                drawText_right(xmetal, flipy(ymetal), wmetal - 10, part_height / 2, label_string)
+                # name and material label are drawn at the end, when the via boxes are known:
+                # a via that passes this row would cover them (see place_row_labels)
+                row_labels.append((xmetal, ymetal, wmetal, part_height / 2, name_string, metal.name, label_string))
                 # store the drawing position, because vias will refer to that
-                if not metal.zmin in stored_z:
-                    stored_z = np.append(stored_z, metal.zmin)
-                    stored_y = np.append(stored_y, ymetal)
+                store_height(zlo(metal), ymetal)
                 # zmax: registered here immediately at ymetal+height_box for the normal
                 # case, same as always - but NOT for an intruding metal, whose zmax gets
                 # registered later instead (deferred pass below), at a position consistent
@@ -858,22 +1083,22 @@ def compute_stackup_layout(materials_list, dielectrics_list, metals_list, width,
                 # at the old cramped position is exactly the non-monotonicity bug this
                 # redesign fixes (a metal deep inside a tall, many-level dielectric could
                 # get a lower stored y than a dielectric boundary below it in real z)
-                if not metal_intrudes and not metal.zmax in stored_z:
-                    stored_z = np.append(stored_z, metal.zmax)
-                    stored_y = np.append(stored_y, ymetal + height_box)
+                # (a sheet has only one height, stored above)
+                if not metal_intrudes and not metal.is_sheet:
+                    store_height(zhi(metal), ymetal + height_box)
 
                 # left-side tick lines/thickness text: only for the first slot of a
-                # crowded row - for the others, xmetal - 60 lands inside the slot left of it
+                # crowded row - for the others, xmetal - 90 lands inside the slot left of it
                 draw_side_ticks = not (crowded and slot_index > 0)
                 setPen(penGray)
                 if draw_side_ticks:
-                    drawLine(xmetal - 60, flipy(ymetal), xmetal - 10, flipy(ymetal))
+                    drawLine(xmetal - 90, flipy(ymetal), xmetal - 10, flipy(ymetal))
                 # draw line at top side of metal
                 if draw_side_ticks and not metal.is_sheet:
-                    drawLine(xmetal - 60, flipy(ymetal + height_box), xmetal - 10, flipy(ymetal + height_box))
-                    heightstring = f'{metal.thickness:.3f}µm'
+                    drawLine(xmetal - 90, flipy(ymetal + height_box), xmetal - 10, flipy(ymetal + height_box))
+                    heightstring = format_um(metal.thickness)
                     setPen(penDarkGray)
-                    drawText_left(xmetal - 60, flipy(ymetal), 50, height_box, heightstring)
+                    drawText_left(xmetal - 90, flipy(ymetal), 78, part_height / 2, heightstring, clip=False)
 
                 if not previous_at_same_zmin:
                     # draw height to metal above
@@ -883,14 +1108,14 @@ def compute_stackup_layout(materials_list, dielectrics_list, metals_list, width,
                         # (e.g. a thick metal placed via Reference/Offset into the
                         # same space as the one "above" it) - shown as a negative
                         # gap in red rather than masked into a false positive gap
-                        dz = next_metal_above.zmin - metal.zmax
-                        heightstring = f'{dz:.3f}µm'
+                        dz = zlo(next_metal_above) - zhi(metal)
+                        heightstring = format_um(dz)
                         setPen(penOverlap if dz < 0 else penGray)
                         # sheet metals draw at height_box=3px, too short to fit this
                         # label without vertical clipping - give the text its own
                         # minimum box height, independent of the drawn box height
                         text_height = max(height_box, 14)
-                        drawText_left(xmetal - 60, flipy(ymetal + height_box), 50, text_height, heightstring)
+                        drawText_left(xmetal - 90, flipy(ymetal + height_box), 78, text_height, heightstring, clip=False)
 
                 if next_metal_above is None:
                     # topmost metal at this dielectric's highest zmin level - not just the
@@ -914,19 +1139,19 @@ def compute_stackup_layout(materials_list, dielectrics_list, metals_list, width,
                     intrusion_label = None
                     if not metal_intrudes:
                         if dz > 10:
-                            heightstring = f'{dz:.1f}µm'
+                            heightstring = format_um(dz, 1)
                         else:
-                            heightstring = f'{dz:.3f}µm'
+                            heightstring = format_um(dz)
                         setPen(penGray)
-                        if draw_side_ticks:
-                            drawTextAt(xmetal - 60, flipy(ymetal + height_box + 5), heightstring)
+                        if draw_side_ticks and dz > 0:
+                            drawTextAt(xmetal - 90, flipy(ymetal + height_box + 5), heightstring)
                     else:
                         # intruding case: same signed distance-to-boundary value, but drawn
                         # in the deferred pass instead of here (see pending_intrusions.append
                         # below) - at this point in the loop the extension rect hasn't been
                         # drawn yet, and the deferred pass paints last, so a label placed
                         # here would just get covered by that rect once it's drawn on top.
-                        intrusion_label = f'{dz:.1f}µm' if abs(dz) > 10 else f'{dz:.3f}µm'
+                        intrusion_label = format_um(dz, 1) if abs(dz) > 10 else format_um(dz)
 
                     if dz < 0:
                         # queue the metal's own box extension - drawn later, once every
@@ -946,7 +1171,8 @@ def compute_stackup_layout(materials_list, dielectrics_list, metals_list, width,
                         # pass to also register this metal's real zmax into stored_z/
                         # stored_y at its true position once known - see metal_intrudes'
                         # own comment above for why the immediate registration was skipped.
-                        intruded, truncated = _find_intruded_dielectrics(dielectric_shapes[di + 1:], metal)
+                        intruded, truncated = _find_intruded_dielectrics(
+                            dielectric_shapes[di + 1:], zlo(metal), zhi(metal), zhi(dielectric))
                         # omit_bottom_border=True: this extension continues a box already
                         # drawn (with its own full border) immediately below in the main
                         # loop above - see the deferred pass's own comment for how the
@@ -964,7 +1190,7 @@ def compute_stackup_layout(materials_list, dielectrics_list, metals_list, width,
                         # whenever intruded/truncated is non-empty, which is always true here.
                         pending_intrusions.append((xmetal, wmetal, metal_fill_color, penBlack, ymetal + height_box,
                                                     own_dielectric_top, intruded, truncated, metal_entry,
-                                                    intrusion_label, metal.zmax, True, metal))
+                                                    intrusion_label, zhi(metal), True, metal))
                         # same_range companion(s) (e.g. TM2_sides) share this metal's exact
                         # z-range, so they extend exactly as far - same intruded/truncated
                         # walk, no need to recompute, just their own box's own x/width/entry.
@@ -999,9 +1225,9 @@ def compute_stackup_layout(materials_list, dielectrics_list, metals_list, width,
 
                 if n == 0 and elevation > 0.001:
                     # metal not aligned with bottom of dielectric, add a label for offset value
-                    heightstring = f'{elevation:.3f}µm'
+                    heightstring = format_um(elevation)
                     setPen(penGray)
-                    drawTextAt(xmetal - 60, flipy(ymetal - 10), heightstring)
+                    drawTextAt(xmetal - 90, flipy(ymetal - 10), heightstring)
 
                 if not next_at_same_zmin:
                     # increase screen y for next metal
@@ -1059,6 +1285,7 @@ def compute_stackup_layout(materials_list, dielectrics_list, metals_list, width,
     # own zmin (see _resolve_real_position()'s own docstring for why that guess alone isn't
     # reliable: metals share a dielectric's real span in fixed-height schematic slots, not
     # proportionally to their own real z position within it).
+    via_labels = []     # (xvia, text baseline y, box width, label, name only), drawn with the row labels
     z_to_y = None
     if len(stored_z) > 2:
         idx = np.argsort(stored_z)
@@ -1103,8 +1330,8 @@ def compute_stackup_layout(materials_list, dielectrics_list, metals_list, width,
         # separate metal-specific case to keep in sync. Falls back to _resolve_real_position's
         # own local-proportional-within-the-band estimate only in the (rare) edge case where
         # too few points are registered yet to build z_to_y at all.
-        start_shape, resolved_y = _resolve_real_position(dielectric_shapes, fill_layer.zmin)
-        own_top_y = float(z_to_y(fill_layer.zmin)) if z_to_y is not None else resolved_y
+        start_shape, resolved_y = _resolve_real_position(dielectric_shapes, zlo(fill_layer))
+        own_top_y = float(z_to_y(zlo(fill_layer))) if z_to_y is not None else resolved_y
         if start_shape is None:
             # defensive only - fill_layer.zmin is real, resolved data, should always land in
             # some dielectric_shape's range; nothing sensible to draw if it somehow doesn't
@@ -1112,7 +1339,7 @@ def compute_stackup_layout(materials_list, dielectrics_list, metals_list, width,
         start_dielectric = start_shape['dielectric']
         start_dielectric_top = start_shape['screen_y'] + start_shape['screen_h']
 
-        if fill_layer.zmax < start_dielectric.zmax - 1e-6:
+        if zhi(fill_layer) < zhi(start_dielectric) - 1e-6:
             # stays entirely within the one dielectric its own real zmin already lands in -
             # no further crossing to walk, just a single segment from where it starts to
             # where it ends, both resolved the same precise way. Floored the same way as
@@ -1121,7 +1348,7 @@ def compute_stackup_layout(materials_list, dielectrics_list, metals_list, width,
             # TM2_above's 1.5um) inside a huge, mostly-empty dielectric (e.g. 200um AIR)
             # would otherwise round down to a sub-pixel, invisible sliver - consistent with
             # every other element that represents a real span within one dielectric band.
-            _, real_end = _resolve_real_position(dielectric_shapes, fill_layer.zmax)
+            _, real_end = _resolve_real_position(dielectric_shapes, zhi(fill_layer))
             min_height = 0.15 * start_shape['screen_h']
             own_dielectric_top = max(real_end, own_top_y + min_height)
             intruded, truncated = [], False
@@ -1131,7 +1358,8 @@ def compute_stackup_layout(materials_list, dielectrics_list, metals_list, width,
             # metal's own crossing does
             own_dielectric_top = start_dielectric_top
             start_idx = dielectric_shapes.index(start_shape)
-            intruded, truncated = _find_intruded_dielectrics(dielectric_shapes[start_idx + 1:], fill_layer)
+            intruded, truncated = _find_intruded_dielectrics(
+                dielectric_shapes[start_idx + 1:], zlo(fill_layer), zhi(fill_layer), zhi(start_dielectric))
 
         if not intruded and not truncated and own_dielectric_top <= own_top_y:
             # nothing to show - fill_layer's real span is degenerate/empty at this
@@ -1155,11 +1383,11 @@ def compute_stackup_layout(materials_list, dielectrics_list, metals_list, width,
             # genuinely crosses out of the dielectric it starts in - same "how far past
             # this boundary" meaning as the metal's own label, shown in red (drawn in the
             # deferred pass below, based on this same intruded/truncated test)
-            fill_dz = start_dielectric.zmax - fill_layer.zmax
+            fill_dz = zhi(start_dielectric) - zhi(fill_layer)
             if fill_dz > 10:
-                fill_heightstring = f'{fill_dz:.1f}µm'
+                fill_heightstring = format_um(fill_dz, 1)
             else:
-                fill_heightstring = f'{fill_dz:.3f}µm'
+                fill_heightstring = format_um(fill_dz)
         else:
             # doesn't cross anything - "clearance to the containing dielectric's own top"
             # would just be however much of that dielectric happens to be left (e.g.
@@ -1167,7 +1395,7 @@ def compute_stackup_layout(materials_list, dielectrics_list, metals_list, width,
             # meaningful crossing signal, so show the fill layer's own real thickness
             # instead, a plain informational number either way (gray, not red - nothing
             # to flag here, see the deferred pass below)
-            fill_heightstring = f'{(fill_layer.zmax - fill_layer.zmin):.3f}µm'
+            fill_heightstring = format_um(zhi(fill_layer) - zlo(fill_layer))
         fill_label = f"{fill_layer.name}: {fill_heightstring}"
 
         # placeholder rect at the anchor point - the shared deferred drawing loop below
@@ -1231,6 +1459,8 @@ def compute_stackup_layout(materials_list, dielectrics_list, metals_list, width,
             drawRect(xmetal, flipy(own_top_y), wmetal, -(final_top - own_top_y))
         overlay_rect = QRectF(xmetal, flipy(own_top_y), wmetal, -(final_top - own_top_y)).normalized()
         metal_entry["rect"] = metal_entry["rect"].united(overlay_rect)
+        if not omit_bottom_border:
+            lane_boxes.append((xmetal, own_top_y, wmetal, final_top - own_top_y))   # a fill layer in a via lane
 
         if deferred_label is not None:
             # drawn last (after the extension rect above), not alongside where it was
@@ -1246,7 +1476,7 @@ def compute_stackup_layout(materials_list, dielectrics_list, metals_list, width,
             # metal's own label is always red here, since intruded/truncated is guaranteed
             # non-empty whenever this entry was queued at all
             setPen(penOverlap if (intruded or truncated) else penGray)
-            drawTextAt(xmetal - 60, flipy(own_top_y + 5), deferred_label)
+            drawTextAt(xmetal - 90, flipy(own_top_y + 5), deferred_label)
 
         if truncated:
             # metal.zmax reaches past even the topmost visible dielectric - nothing left to
@@ -1277,7 +1507,7 @@ def compute_stackup_layout(materials_list, dielectrics_list, metals_list, width,
             stub_x = xmax   # flush against the main column's right edge - reads as
                              # growing out of it, right at the shared boundary line
                              # already drawn there, rather than a disconnected box
-            stub_y_bottom = flipy(z_to_y(active_chiplet.branch_point.zmax))
+            stub_y_bottom = flipy(z_to_y(zhi(active_chiplet.branch_point)))
             stub_y_top = stub_y_bottom - STUB_HEIGHT
             setPen(QPen(penGray.color(), 1, Qt.DashLine))
             setBrush(Qt.NoBrush)
@@ -1320,14 +1550,16 @@ def compute_stackup_layout(materials_list, dielectrics_list, metals_list, width,
             if metal.is_via or (metal.is_dielectric and metal not in handled_fill_layers):
                 if visible_layers is not None and metal not in visible_layers:
                     continue
+                if metal in row_dielectrics:
+                    continue    # drawn in a metal's row
 
                 material = materials_list.get_by_name(metal.material)
                 label_suffix = via_label_suffix_fn(metal, material)
 
                 setBrush(DIELECTRIC_VIA_COLOR if metal.is_dielectric else VIA_COLOR)
 
-                y1 = z_to_y(metal.zmin)
-                y2 = z_to_y(metal.zmax)
+                y1 = z_to_y(zlo(metal))
+                y2 = upper_y.get(zhi(metal), z_to_y(zhi(metal)))
                 # a via/dielectric-fill layer whose z-span falls (even partially) inside a
                 # large, otherwise-empty dielectric - e.g. a thin conformal passivation layer
                 # poking into a 200um AIR region - interpolates to a near-invisible sliver:
@@ -1361,10 +1593,90 @@ def compute_stackup_layout(materials_list, dielectrics_list, metals_list, width,
                     "tooltip": _build_layer_tooltip(metal),
                     "chiplet_id": entry_chiplet_id(metal),
                 })
-                # label near the via's upper end (baseline one text height below the top
-                # edge); a box too short for that keeps it near the lower end, as before
-                drawTextAt(xvia + 5, flipy(y1 + max(h - VIA_LABEL_TOP_OFFSET, 5)),
-                           f"{metal.name} ({metal.layernum})" + label_suffix)
+                lane_boxes.append((xvia, float(y1), w, float(h)))
+                via_labels.append((xvia, float(y1 + max(h - VIA_LABEL_TOP_OFFSET, 5)), w,
+                                   f"{metal.name} ({stackup_reader.layer_text(metal.layernum)})" + label_suffix, metal.name))
+
+    # Labels, last: a via label may run past its box into free space, but not into a metal row or another
+    # box; a row label keeps clear of the boxes that pass its row. What is cut here is in the hover tooltip.
+    # Text widths are estimates from the character count (no QFontMetrics, see name_width above).
+    def text_width(text):
+        return len(text) * LABEL_CHAR_WIDTH
+
+    def fit_text(text, available):
+        max_chars = int(available / LABEL_CHAR_WIDTH)
+        return text if len(text) <= max_chars else text[:max(1, max_chars - 1)] + "…"
+
+    def overlaps(a0, a1, b0, b1, tol=1.0):
+        return a0 < b1 - tol and b0 < a1 - tol
+
+    for xvia, baseline, wvia, text, short in via_labels:
+        right = xvia + 5 + text_width(text)
+        blocked = False
+        if right > xvia + wvia:
+            # the part of the label right of the box, one text height above the baseline
+            for (rx, ry, rw, rh, _, _, _) in row_labels:
+                if overlaps(xvia + wvia, right, rx, rx + rw) and overlaps(baseline, baseline + 12, ry, ry + rh):
+                    blocked = True
+            for (bx, by, bw, bh) in lane_boxes:
+                if bx > xvia and overlaps(xvia + wvia, right, bx, bx + bw) and overlaps(baseline, baseline + 12, by, by + bh):
+                    blocked = True
+        if blocked:
+            text = short if text_width(short) <= wvia - 8 else fit_text(short, wvia - 8)
+        setPen(penBlack)
+        drawTextAt(xvia + 5, flipy(baseline), text)
+
+    for xmetal, ymetal, wmetal, text_h, name_string, short, label_string in row_labels:
+        # boxes that pass this row's text band, left to right
+        passing = sorted((bx, bx + bw) for (bx, by, bw, bh) in lane_boxes
+                         if overlaps(ymetal, ymetal + text_h, by, by + bh, tol=2.0)
+                         and overlaps(xmetal, xmetal + wmetal, bx, bx + bw))
+
+        def clear(a0, a1):
+            return not any(overlaps(a0 - 2, a1 + 2, b0, b1) for b0, b1 in passing)
+
+        x0 = xmetal + 10
+        limit = xmetal + wmetal - 5
+        name_x, name_text = x0, name_string
+        if passing and not clear(x0, x0 + text_width(name_string)):
+            placed = False
+            texts = [name_string] if short == name_string else [name_string, short]
+            if clear(x0, x0 + text_width(short)):
+                name_text, placed = short, True          # without the layer number it ends before the box
+            if not placed:
+                for _, box_right in passing:             # right of a box, whole
+                    start = box_right + 5
+                    for candidate in texts:
+                        if start + text_width(candidate) <= limit and clear(start, start + text_width(candidate)):
+                            name_x, name_text, placed = start, candidate, True
+                            break
+                    if placed:
+                        break
+            if not placed:
+                before = passing[0][0] - 4 - x0
+                after_start = passing[-1][1] + 5
+                if before >= 4 * LABEL_CHAR_WIDTH:        # shortened, before the first box
+                    name_text = fit_text(short, before)
+                elif limit - after_start >= 3 * LABEL_CHAR_WIDTH:    # shortened, right of the last box
+                    name_x, name_text = after_start, fit_text(short, limit - after_start)
+        setPen(penBlack)
+        drawText_left(name_x, flipy(ymetal), wmetal - (name_x - x0), text_h, name_string if name_x == x0 and name_text == name_string else name_text,
+                      clip=(name_x == x0 and name_text == name_string))
+        if label_string:
+            right = xmetal + wmetal - 10
+            label_w = text_width(label_string)
+            name_end = name_x + text_width(name_text)
+            setPen(penGray)
+            if not passing or clear(right - label_w, right):
+                if not passing or right - label_w > name_end + 6:
+                    drawText_right(xmetal, flipy(ymetal), wmetal - 10, text_h, label_string)
+            else:
+                # left of the box it would lie under, if there is room after the name; else left out
+                for box_left, _ in reversed(passing):
+                    end = box_left - 5
+                    if end < right and end - label_w > name_end + 6 and clear(end - label_w, end):
+                        drawText_right(xmetal, flipy(ymetal), end - xmetal, text_h, label_string)
+                        break
 
     return draw_calls, interactive_entries
 

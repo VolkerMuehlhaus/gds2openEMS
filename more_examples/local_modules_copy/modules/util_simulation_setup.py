@@ -19,15 +19,20 @@
 
 import os
 import sys
+import copy
 import json
 import time
 import socket
 import inspect
+import locale
+import contextlib
+import io
 
 from . import util_utilities as utilities
 from . import util_resonance_estimation as _resonance_estimation   # name differs from the runSimulation() option
 from . import util_meshlines
-from .util_stackup_reader import PEC_MATERIAL_NAME
+from .util_stackup_reader import PEC_MATERIAL_NAME, layer_text
+from . import util_stackup_reader
 
 from CSXCAD import ContinuousStructure
 from CSXCAD import AppCSXCAD_BIN
@@ -82,6 +87,32 @@ class simulation_port:
   def set_CSXport (self, CSXport):
     self.CSXport = CSXport  
 
+
+class MultiElementPort:
+  """
+  A port made of several elements: several polygons on one port layer, e.g. a terminal spread over several strips.
+  Each element is an openEMS lumped port with the resistance N*Z0, so the N elements in parallel terminate the port
+  with Z0, and all elements are excited together with the port's voltage. Seen from outside it is one port:
+  port voltage = mean of the element voltages, port current = sum of the element currents, incident and reflected
+  waves with the reference impedance as in openEMS' Port.CalcPort().
+  """
+
+  def __init__ (self, elements, R):
+    self.elements = elements
+    self.R = R
+
+  def CalcPort (self, sim_path, freq, ref_impedance=None, ref_plane_shift=None, signal_type='pulse'):
+    Z_ref = self.R if ref_impedance is None else ref_impedance
+    for element in self.elements:
+      element.ReadUIData(sim_path, freq, signal_type)
+    self.Z_ref  = Z_ref
+    self.uf_tot = np.mean([element.uf_tot for element in self.elements], axis=0)
+    self.if_tot = np.sum([element.if_tot for element in self.elements], axis=0)
+    self.uf_inc = 0.5 * (self.uf_tot + self.if_tot * Z_ref)
+    self.if_inc = 0.5 * (self.if_tot + self.uf_tot / Z_ref)
+    self.uf_ref = self.uf_tot - self.uf_inc
+    self.if_ref = self.if_inc - self.if_tot
+
   def __str__ (self):
     # string representation 
     mystr = 'Port ' + str(self.portnumber) + ' voltage = ' + str(self.voltage) + ' GDS source layer = ' + str(self.source_layernum) + ' target layer = ' + str(self.target_layername) + ' direction = ' + str(self.direction)
@@ -112,15 +143,28 @@ class all_simulation_ports:
       return found       
   
   def get_port_by_number (self, portnum):
-      return self.ports[portnum-1]
+      # by the number of the port, not by its place in the list: a script can add its ports in any order
+      for port in self.ports:
+          if port.portnumber == portnum:
+              return port
+      raise ValueError(f'There is no port {portnum}. Port numbers of this model: '
+                       + (', '.join(str(port.portnumber) for port in self.ports) or 'none'))
+
+  def check_port_numbers (self):
+      # for a Touchstone file, N ports need the numbers 1 to N. Returns the reason if they don't have them, else None
+      numbers = sorted(port.portnumber for port in self.ports)
+      if numbers == list(range(1, len(numbers) + 1)):
+          return None
+      return (f'The ports must be numbered 1 to {len(numbers)}, each number once, in any order. '
+              f'Port numbers of this model: {", ".join(str(number) for number in numbers)}')
 
   def get_reference_impedance (self):
-      # common port reference impedance for all ports, raises if ports differ
-      Z0 = self.ports[0].port_Z0
-      for port in self.ports[1:]:
-          if port.port_Z0 != Z0:
-              raise RuntimeError("All ports must use the same reference impedance.")
-      return Z0
+      # reference impedance for utilities.write_snp(): one value if all ports use the same, else the list of the
+      # port impedances in port number order (write_snp then writes Touchstone 2.0 with a [Reference] line)
+      impedances = [port.port_Z0 for port in sorted(self.ports, key=lambda p: p.portnumber)]
+      if all(z0 == impedances[0] for z0 in impedances):
+          return impedances[0]
+      return impedances
 
   def apply_layernumber_offset (self, offset):
       newportlayers = []    
@@ -410,11 +454,80 @@ def _apply_fill_factor_correction (allpolygons, materials_list, metals_list, fil
     return True
 
 
+# CSXCAD primitive priorities: where primitives overlap, the higher one gives the material. With Priority 0
+# everywhere (stackup files without Priority) the values are the ones used before Priority existed.
+CSX_PRIORITY_DIELECTRIC = 10          # <Dielectric> boxes
+CSX_PRIORITY_DRAWN_DIELECTRIC = 11    # <Layer Type="dielectric">: over the <Dielectric>s, below all metals
+CSX_PRIORITY_VIA = 50
+CSX_PRIORITY_CONDUCTOR = 200          # also a conductor layer with a dielectric material (e.g. MIM dielectric)
+CSX_PRIORITY_PEC_BOTTOM = 255
+
+
+def _ordered_values (keys, anchors):
+    """CSXCAD priorities for sorted (Priority, rank) keys: the anchor keys keep their values, keys below the
+    lowest anchor count down from it, keys above the highest anchor count up from it."""
+    values = dict(anchors)
+    lowest, highest = min(anchors), max(anchors)
+    for i, key in enumerate(sorted((k for k in keys if k < lowest), reverse=True)):
+        values[key] = anchors[lowest] - 1 - i
+    for i, key in enumerate(sorted(k for k in keys if k > highest)):
+        values[key] = anchors[highest] + 1 + i
+    return values
+
+
+def csx_priorities (dielectrics_list, metals_list=None):
+    """CSXCAD priority of every <Dielectric> and <Layer> by name, from their Priority (stackup reader 1.11.0):
+    the higher Priority wins where volumes overlap, equal Priority keeps the built-in order. Dielectrics (the
+    <Dielectric>s and drawn dielectric layers) are always below vias and conductors, sheets always at the top
+    of the metals. Returns (priority by name, priority of sheets)."""
+    def priority (item):
+        return getattr(item, 'priority', 0)    # a reader from before Priority existed
+
+    metals = list(metals_list.metals) if metals_list is not None else []
+    dielectric_keys = {(priority(d), 0) for d in dielectrics_list.dielectrics}
+    dielectric_keys |= {(priority(m), 1) for m in metals if m.is_dielectric and not m.is_sheet}
+    metal_keys = {(priority(m), 0 if m.is_via else 1) for m in metals if not (m.is_dielectric or m.is_sheet)}
+    dielectric_values = _ordered_values(dielectric_keys, {(0, 0): CSX_PRIORITY_DIELECTRIC,
+                                                          (0, 1): CSX_PRIORITY_DRAWN_DIELECTRIC})
+    metal_values = _ordered_values(metal_keys, {(0, 0): CSX_PRIORITY_VIA, (0, 1): CSX_PRIORITY_CONDUCTOR})
+    sheet_value = max(metal_values.values())
+    if (min(dielectric_values.values()) < 0 or max(dielectric_values.values()) >= min(metal_values.values())
+            or sheet_value >= CSX_PRIORITY_PEC_BOTTOM):
+        print('ERROR: too many different Priority values in the stackup for openEMS: dielectrics need CSXCAD '
+              f'priorities {min(dielectric_values.values())}..{max(dielectric_values.values())}, metals '
+              f'{min(metal_values.values())}..{sheet_value}; they must fit into 0..{CSX_PRIORITY_PEC_BOTTOM - 1} '
+              'with the dielectrics below the metals.')
+        exit(1)
+
+    by_name = {d.name: dielectric_values[(priority(d), 0)] for d in dielectrics_list.dielectrics}
+    for m in metals:
+        if m.is_sheet:
+            by_name[m.name] = sheet_value
+        elif m.is_dielectric:
+            by_name[m.name] = dielectric_values[(priority(m), 1)]
+        else:
+            by_name[m.name] = metal_values[(priority(m), 0 if m.is_via else 1)]
+    return by_name, sheet_value
+
+
+def _warn_equal_priority_overlaps (boxes):
+    """boxes: (name, priority, (xmin, ymin, zmin, xmax, ymax, zmax)) of the <Dielectric> boxes. Two that overlap with
+    the same Priority have no defined winner in CSXCAD."""
+    tolerance = 1e-6
+    for i, (name_a, priority_a, a) in enumerate(boxes):
+        for name_b, priority_b, b in boxes[i + 1:]:
+            if priority_a == priority_b and all(min(a[k + 3], b[k + 3]) - max(a[k], b[k]) > tolerance for k in range(3)):
+                print(f'WARNING: Dielectrics "{name_a}" and "{name_b}" overlap and have the same Priority '
+                      f'({priority_a}): which one fills the overlap is not defined. Give one of them a higher Priority.')
+
+
 def addGeometry_to_CSX (CSX, excite_portnumbers,simulation_ports,FDTD, materials_list, dielectrics_list, metals_list, allpolygons, fill_factor_correction=False):
 # Add polygons   
 
     # hold CSX material definitions, but only for stackup materials that are actually used
     CSX_materials_list = {}
+    # CSXCAD priority per layer name, from Priority in the stackup (see csx_priorities())
+    priority_by_name, _ = csx_priorities(dielectrics_list, metals_list)
 
     # add geometries on metal and via layers
     for poly in allpolygons.polygons:
@@ -458,17 +571,15 @@ def addGeometry_to_CSX (CSX, excite_portnumbers,simulation_ports,FDTD, materials
                             CSX_material = CSX.AddMaterial(material.name, kappa=material.sigma, epsilon=material.eps)
                         CSX_materials_list.update({materialname: CSX_material})
                         # set color for IHP layers, if available, so that we see that color in AppCSXCAD 3D view
-                        if material.color != "":
+                        if material.color:   # None without a Color attribute
                             CSX_material.SetColor('#' + material.color, 255)  # transparency value 255 = solid
 
                     # add Polygon to CSX
                     # remember value for optional easyMesh meshing algorithm, which works on CSX polygons rather than our GDS polygons
-                    # use different prio for metal and via here, because easyMesh evaluates that to prioritize closely spaced edges
+                    # vias and metals have different priorities (50 and 200 without Priority in the stackup), also because
+                    # easyMesh evaluates that to prioritize closely spaced edges
                     for points in point_sets:
-                        if metal.is_via:
-                            p = CSX_material.AddLinPoly(priority=50, points=points, norm_dir ='z', elevation=metal.zmin, length=metal.thickness)
-                        else:
-                            p = CSX_material.AddLinPoly(priority=200, points=points, norm_dir ='z', elevation=metal.zmin, length=metal.thickness)
+                        p = CSX_material.AddLinPoly(priority=priority_by_name[metal.name], points=points, norm_dir ='z', elevation=metal.zmin, length=metal.thickness)
                         poly.CSXpoly = p
 
                 else:
@@ -505,7 +616,7 @@ def addGeometry_to_CSX (CSX, excite_portnumbers,simulation_ports,FDTD, materials
                     # add Polygon to CSX but no thickness
                     # remember value for MA meshing algorithm, which works on CSX polygons rather than our GDS polygons
                     for points in point_sets:
-                        p = CSX_material.AddLinPoly(priority=200, points=points, norm_dir ='z', elevation=metal.zmin, length=0)
+                        p = CSX_material.AddLinPoly(priority=priority_by_name[metal.name], points=points, norm_dir ='z', elevation=metal.zmin, length=0)
                         poly.CSXpoly = p
 
                 
@@ -539,11 +650,95 @@ def get_margins (margin):
 
     
 
-def addDielectrics_to_CSX (CSX, CSX_materials_list,  materials_list, dielectrics_list, allpolygons, margin, addPEC):
+def dielectric_box_xy (dielectric, allpolygons, margin):
+    """
+    Size of a dielectric in the xy plane. A dielectric with an outline (Boundary in the stackup) that is drawn in the
+    layout has exactly the size of that outline. All others get the size of the layout plus the dielectric oversize.
+
+    :param dielectric: dielectric layer from stackup reader
+    :param allpolygons: from gds reader
+    :param margin: (margin_xmin, margin_xmax, margin_ymin, margin_ymax)
+    :return: x1, y1, x2, y2
+    """
+    if outline_is_drawn(dielectric, allpolygons):
+        xmin, xmax, ymin, ymax = allpolygons.bounding_box.get_layer_bounding_box(int(dielectric.gdsboundary))
+        return xmin, ymin, xmax, ymax
+    xmin, xmax, ymin, ymax = allpolygons.get_bounding_box()
+    return xmin - margin[0], ymin - margin[2], xmax + margin[1], ymax + margin[3]
+
+
+def outline_is_drawn (dielectric, allpolygons):
+    """True if the dielectric has an outline (Boundary in the stackup) and the layout has shapes on that layer."""
+    return dielectric.gdsboundary is not None and int(dielectric.gdsboundary) in allpolygons.bounding_box.bounding_boxes
+
+
+def dielectrics_in_layout (dielectrics_list, metals_list, allpolygons):
+    """
+    The dielectrics of the model, without those of chips that are not in the layout. A stackup with several chips can be
+    used for a layout that shows only some of them. Without this, the dielectrics of the missing chip would get the size
+    of the whole model, as their outlines (Boundary in the stackup) are missing, and fill the place of the others.
+
+    A chip is what stands on one dielectric (Reference in the stackup). It is left out if none of its outlines and none
+    of its layers are drawn, and if it is in the place of another dielectric: at the same height, with the same Priority.
+
+    :param dielectrics_list: from stackup reader, not changed
+    :param metals_list: from stackup reader
+    :param allpolygons: from gds reader
+    :return: (dielectrics_list for the model, list of lines to print)
+    """
+    dielectrics = dielectrics_list.dielectrics
+    by_name = {element.name: element for element in metals_list.metals}
+    by_name.update({dielectric.name: dielectric for dielectric in dielectrics})
+    missing = {d.name for d in dielectrics if d.gdsboundary is not None and not outline_is_drawn(d, allpolygons)}
+
+    def below (element):
+        # names of the dielectric or layer itself and of everything it stands on
+        names = []
+        while element is not None and element.name not in names:
+            names.append(element.name)
+            element = by_name.get(element.reference)
+        return names
+
+    def same_place (a, b):
+        return min(a.zmax, b.zmax) - max(a.zmin, b.zmin) > 1e-6 and getattr(a, 'priority', 0) == getattr(b, 'priority', 0)
+
+    left_out, lines = set(), []
+    for root in dielectrics:
+        target = by_name.get(root.reference)
+        if root.name not in missing or root.name in left_out or target is None or target.name in missing:
+            continue
+        chip = [d for d in dielectrics if root.name in below(d)]
+        chip_names = {d.name for d in chip}
+        layers = [m for m in metals_list.metals if root.name in below(m)]
+        layers += [m for d in chip for m in getattr(d, 'metals_inside', [])]
+        if (chip_names <= missing
+                and not any(int(m.layernum) in allpolygons.bounding_box.bounding_boxes for m in layers)
+                and any(same_place(d, other) for d in chip for other in dielectrics if other.name not in chip_names)):
+            left_out |= chip_names
+            names = ', '.join(d.name for d in chip)
+            numbers = ', '.join(dict.fromkeys(layer_text(int(d.gdsboundary)) for d in chip))
+            lines.append(f'Not in this layout, left out of the model: {names} (nothing is drawn on outline layer {numbers})')
+
+    if not left_out:
+        return dielectrics_list, lines
+
+    result = copy.copy(dielectrics_list)
+    result.dielectrics = [copy.copy(d) for d in dielectrics if d.name not in left_out]
+    for d in result.dielectrics:
+        d.is_top, d.is_bottom = False, False
+    max(result.dielectrics, key=lambda d: d.zmax).is_top = True
+    min(result.dielectrics, key=lambda d: d.zmin).is_bottom = True
+    return result, lines
+
+
+def addDielectrics_to_CSX (CSX, CSX_materials_list,  materials_list, dielectrics_list, allpolygons, margin, addPEC, metals_list=None):
 # Add dielectric layers (these extend through simulation area and have no polygons in GDSII)
+# metals_list: for the CSXCAD priorities (csx_priorities()), only needed with Priority in the stackup
 
     # margin defined by user can be single value or list, get that now
     margin_xmin, margin_xmax, margin_ymin, margin_ymax= get_margins (margin)
+    priority_by_name, _ = csx_priorities(dielectrics_list, metals_list)
+    boxes = []
 
     for dielectric in dielectrics_list.dielectrics:
         # get CSX material object for this dielectric layers material name
@@ -561,21 +756,54 @@ def addDielectrics_to_CSX (CSX, CSX_materials_list,  materials_list, dielectrics
         CSX_material = CSX.AddMaterial(materialname, kappa=material.sigma, epsilon=material.eps)
         CSX_materials_list.update({materialname: CSX_material})
         # set color for IHP layers, if available
-        if material.color != "":
+        if material.color:   # None without a Color attribute
             CSX_material.SetColor('#' + material.color, 20)  # transparency value 20, very transparent
 
         # now that we have a CSX material, add the dielectric body (substrate, oxide etc)
-            bbox_xmin, bbox_xmax, bbox_ymin, bbox_ymax = allpolygons.bounding_box.get_layer_bounding_box(dielectric.gdsboundary)
-            CSX_material.AddBox(priority=10, start=[bbox_xmin - margin_xmin, bbox_ymin - margin_ymin, dielectric.zmin], stop=[bbox_xmax + margin_xmax, bbox_ymax + margin_ymax, dielectric.zmax])
+        if dielectric.gdsboundary is not None and not outline_is_drawn(dielectric, allpolygons):
+            print(f'WARNING: Dielectric "{dielectric.name}": no shapes were read on its Boundary layer '
+                  f'{layer_text(int(dielectric.gdsboundary))}, so it gets the size of the whole model. Draw its outline on '
+                  f'that layer and give read_gds() gds_boundary_layers=dielectrics_list.get_boundary_layers().')
+        x1, y1, x2, y2 = dielectric_box_xy(dielectric, allpolygons, (margin_xmin, margin_xmax, margin_ymin, margin_ymax))
+        start = [x1, y1, dielectric.zmin]
+        stop = [x2, y2, dielectric.zmax]
+        CSX_material.AddBox(priority=priority_by_name[dielectric.name], start=start, stop=stop)
+        boxes.append((dielectric.name, getattr(dielectric, 'priority', 0), tuple(start + stop)))
+
+    _warn_equal_priority_overlaps(boxes)
 
     # Optional: add a layer of PEC with zero thickness below stackup
     # This is useful if we have air layer around for absorbing boundaries (antenna simulation)
     if addPEC:
+        bbox_xmin, bbox_xmax, bbox_ymin, bbox_ymax = allpolygons.get_bounding_box()
         PEC = CSX.AddMetal( 'PEC_bottom' )
         PEC.SetColor("#ffffff", 50) 
-        PEC.AddBox(priority=255, start=[bbox_xmin - margin_xmin, bbox_ymin - margin_ymin, 0], stop=[bbox_xmax + margin_xmax, bbox_ymax + margin_ymax, 0])
+        PEC.AddBox(priority=CSX_PRIORITY_PEC_BOTTOM, start=[bbox_xmin - margin_xmin, bbox_ymin - margin_ymin, 0], stop=[bbox_xmax + margin_xmax, bbox_ymax + margin_ymax, 0])
 
     return CSX, CSX_materials_list  
+
+
+def port_element_groups(boxes):
+    """Elements of one port from the bounding boxes (xmin, xmax, ymin, ymax) of the polygons on its port layer:
+    lists of box indices, boxes that touch or overlap (also through others) are one element. In the order of the
+    first box of each element."""
+    parent = list(range(len(boxes)))
+
+    def root(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    for i, (ax0, ax1, ay0, ay1) in enumerate(boxes):
+        for j in range(i + 1, len(boxes)):
+            bx0, bx1, by0, by1 = boxes[j]
+            if ax0 <= bx1 and bx0 <= ax1 and ay0 <= by1 and by0 <= ay1:
+                parent[root(j)] = root(i)
+    groups = {}
+    for i in range(len(boxes)):
+        groups.setdefault(root(i), []).append(i)
+    return sorted(groups.values(), key=lambda members: members[0])
 
 
 def addPorts_to_CSX (CSX, excite_portnumbers,simulation_ports,FDTD, materials_list, dielectrics_list, metals_list, allpolygons):
@@ -586,6 +814,26 @@ def addPorts_to_CSX (CSX, excite_portnumbers,simulation_ports,FDTD, materials_li
 
     # data structure that we write to Palace output directory with information about port Z0 and port dimensions
     all_port_information = []
+
+    # several polygons on one port layer are the elements of one port (MultiElementPort); polygons that touch are
+    # one element, with their common bounding box (two lumped ports on a shared edge would both act on it)
+    port_polys = {}
+    for poly in allpolygons.polygons:
+        if metals_list.getbylayernumber(poly.layernum) is None and simulation_ports.get_port_by_layernumber(poly.layernum) is not None:
+            port_polys.setdefault(poly.layernum, []).append(poly)
+    element_count = {}   # port layer -> number of elements
+    element_box = {}     # id(poly) -> bounding box of its element, for the first polygon of each element
+    merged_away = set()  # id(poly) of the other polygons of an element
+    for layernum, polys in port_polys.items():
+        groups = port_element_groups([(p.xmin, p.xmax, p.ymin, p.ymax) for p in polys])
+        element_count[layernum] = len(groups)
+        for members in groups:
+            element_box[id(polys[members[0]])] = (min(polys[m].xmin for m in members), max(polys[m].xmax for m in members),
+                                                   min(polys[m].ymin for m in members), max(polys[m].ymax for m in members))
+            merged_away.update(id(polys[m]) for m in members[1:])
+        if len(groups) < len(polys):
+            print(f'Port layer {layernum}: {len(polys)} polygons, touching ones combined into {len(groups)} element(s)')
+    port_elements = {}   # port number -> [element lumped ports]
 
     # add geometries on metal and via layers
     for poly in allpolygons.polygons:
@@ -600,6 +848,8 @@ def addPorts_to_CSX (CSX, excite_portnumbers,simulation_ports,FDTD, materials_li
             if port is not None:
                 # mark polygon for special handling in meshing
                 poly.is_port = True 
+                if id(poly) in merged_away:
+                    continue     # part of an element made from touching polygons, created with the first of them
 
                 # information for port metadata file
                 port_information_data = {}
@@ -615,16 +865,20 @@ def addPorts_to_CSX (CSX, excite_portnumbers,simulation_ports,FDTD, materials_li
                     voltage = port.voltage        # only apply source voltage to ports that are excited in this simulation run
                 else:
                     voltage = 0                   # passive port in this simulation run
-                if port.reversed_direction:       # port direction changes polarity
-                    xmin = poly.xmax
-                    xmax = poly.xmin
-                    ymin = poly.ymax
-                    ymax = poly.ymin
+                # polygon, or the bounding box of an element made from touching polygons
+                bx_min, bx_max, by_min, by_max = element_box.get(id(poly), (poly.xmin, poly.xmax, poly.ymin, poly.ymax))
+                if port.reversed_direction and port.target_layername != None:
+                    # in-plane port: polarity from the start/stop order along x or y
+                    # (a via port is reversed in z below, openEMS takes the sign from stop - start)
+                    xmin = bx_max
+                    xmax = bx_min
+                    ymin = by_max
+                    ymax = by_min
                 else:        
-                    xmin = poly.xmin
-                    xmax = poly.xmax
-                    ymin = poly.ymin
-                    ymax = poly.ymax
+                    xmin = bx_min
+                    xmax = bx_max
+                    ymin = by_min
+                    ymax = by_max
                 
                 # port z coordinates are different between in-plane ports and via ports
                 if port.target_layername != None:
@@ -633,12 +887,14 @@ def addPorts_to_CSX (CSX, excite_portnumbers,simulation_ports,FDTD, materials_li
                     zmin = port_metal.zmin
                     zmax = port_metal.zmax
 
+                    # size from the box, not from xmin/xmax: those are swapped for -x and -y,
+                    # and a negative size gave a negative port inductance in deembed_openEMS.py
                     if 'X' in port.direction.upper():
-                        length = xmax-xmin
-                        width  = ymax-ymin
+                        length = bx_max-bx_min
+                        width  = by_max-by_min
                     else:    
-                        length = ymax-ymin
-                        width  = xmax-xmin
+                        length = by_max-by_min
+                        width  = bx_max-bx_min
                     port_information_data['length'] = length                           
                     port_information_data['width']  = width      
 
@@ -699,9 +955,21 @@ def addPorts_to_CSX (CSX, excite_portnumbers,simulation_ports,FDTD, materials_li
                 all_port_information.append(port_information_data)
 
 
-                CSX_port = FDTD.AddLumpedPort(portnum, port_Z0, [xmin, ymin, zmin], [xmax, ymax, zmax], port_direction, voltage, priority=150)
-                # store CSX_port in the port object, for evaluation later
-                port.set_CSXport(CSX_port)
+                # via port with '-z': from the upper to the lower metal, the opposite polarity of 'z'
+                zstart, zstop = (zmax, zmin) if (port.reversed_direction and port.target_layername == None) else (zmin, zmax)
+                n_elements = element_count.get(poly.layernum, 1)
+                if n_elements == 1:
+                    CSX_port = FDTD.AddLumpedPort(portnum, port_Z0, [xmin, ymin, zstart], [xmax, ymax, zstop], port_direction, voltage, priority=150)
+                    # store CSX_port in the port object, for evaluation later
+                    port.set_CSXport(CSX_port)
+                else:
+                    # one element of a multielement port: N*Z0, so the N elements in parallel give Z0; own probe names
+                    elements = port_elements.setdefault(portnum, [])
+                    port_information_data['element'] = len(elements) + 1
+                    element = FDTD.AddLumpedPort(portnum, port_Z0 * n_elements, [xmin, ymin, zstart], [xmax, ymax, zstop], port_direction,
+                                                 voltage, priority=150, PortNamePrefix=f'e{len(elements) + 1}_')
+                    elements.append(element)
+                    port.set_CSXport(MultiElementPort(elements, port_Z0))
                     
         # store port metadata for use by external de-embedding algorithm
         all_port_information_struct['ports'] = all_port_information
@@ -727,6 +995,8 @@ def addMesh_to_CSX (CSX, allpolygons, dielectrics_list, metals_list, refined_cel
         mesh = xy_mesh_function (CSX, dielectrics_list, metals_list, refined_cellsize, max_cellsize, air_around, no_z_mesh_list, primitives_mesh_setup, properties_mesh_setup, settings)
     else:
         mesh = xy_mesh_function (mesh, allpolygons, margin, air_around, refined_cellsize, max_cellsize)
+        # every port needs a mesh line inside it in x and y, or it excites nothing
+        mesh, _ = util_meshlines.add_port_mesh_lines(mesh, allpolygons)
 
     return mesh
 
@@ -829,12 +1099,61 @@ def _openEMS_has_gpu_engine ():
     return "'gpu'" in doc
 
 
-def _check_engine (engine):
+def _openEMS_has_gpu_device_option ():
+    # openEMS with the gpu_device option documents it in Run(). Older ones, v0.37.0 included, stop
+    # with an unknown-option error if it is passed. None if it can't be told.
+    doc = getattr(openEMS.Run, '__doc__', None)
+    if not doc:
+        return None
+    return 'gpu_device' in doc
+
+
+def _openEMS_reads_engine_variable ():
+    # openEMS that takes the engine from the environment variable OPENEMS_ENGINE documents it in
+    # Run(). Older ones, v0.37.0 and the first builds with the GPU engine, ignore the variable.
+    # None if it can't be told.
+    doc = getattr(openEMS.Run, '__doc__', None)
+    if not doc:
+        return None
+    return 'OPENEMS_ENGINE' in doc
+
+
+def _check_engine (engine, source="settings['engine']"):
     if engine and str(engine).lower().startswith('gpu'):
         if _openEMS_has_gpu_engine() is False:
-            _print_once(f"[WARNING] settings['engine'] = '{engine}': the installed openEMS has no GPU engine. "
+            _print_once(f"[WARNING] {source} = '{engine}': the installed openEMS has no GPU engine. "
                         "It ignores this setting and runs on the CPU. The GPU engine needs openEMS built "
                         "from its current source code, see 'Running on the GPU' in the user's guide.")
+
+
+def _engine_options (engine, gpu_device):
+    # openEMS Run() options for the engine, and the engine for the log file (None: openEMS default).
+    # Without settings['engine'], openEMS after v0.37.0 takes the engine from the environment
+    # variable OPENEMS_ENGINE, if set.
+    options = {}
+    used_engine = None
+    if engine:
+        options['engine'] = engine
+        used_engine = engine
+        _check_engine(engine)
+    elif os.environ.get('OPENEMS_ENGINE'):
+        if _openEMS_reads_engine_variable() is False:
+            _print_once(f"[WARNING] OPENEMS_ENGINE = '{os.environ['OPENEMS_ENGINE']}': the installed openEMS "
+                        "doesn't read this environment variable and runs its default engine. Use "
+                        "settings['engine'] instead.")
+        else:
+            used_engine = os.environ['OPENEMS_ENGINE'] + ' (from OPENEMS_ENGINE)'
+            _check_engine(os.environ['OPENEMS_ENGINE'], 'OPENEMS_ENGINE')
+    if gpu_device is not None:
+        if _openEMS_has_gpu_device_option() is False:
+            _print_once(f"[WARNING] settings['gpu_device'] = {gpu_device}: the installed openEMS has no "
+                        "gpu_device option, the setting is ignored. It needs openEMS built from its "
+                        "current source code, see 'Running on the GPU' in the user's guide.")
+        else:
+            options['gpu_device'] = int(gpu_device)
+            if used_engine:
+                used_engine += f', gpu_device={int(gpu_device)}'
+    return options, used_engine
 
 
 def _case_insensitive (settings):
@@ -932,14 +1251,39 @@ def setupSimulation (excite_portnumbers=None,
                 print("==> settings['easyMesh']=True is ignored until you install that module!\n\n")
                 settings['easyMesh']=False
 
+    # the kinds of simulation the stackup names (Simulators="FDTD FEM_EM FEM_thermal"): a warning only, the
+    # designer chooses the stackup
+    if metals_list is not None:
+        note = util_stackup_reader.simulator_note(metals_list, 'FDTD')
+        if note:
+            _print_once(note)
+    # temperature coefficients of conductivity and Rs (stackup format 4.0) at settings['temperature'] (degC);
+    # without it, the values of the stackup are used as they are
+    temperature = settings.get('temperature') if settings is not None else None
+    if temperature is not None and materials_list is not None:
+        if not isinstance(temperature, (int, float)) or isinstance(temperature, bool):
+            print(f"ERROR: settings['temperature'] = {temperature!r} must be a number (degC)")
+            exit(1)
+        printed = io.StringIO()
+        with contextlib.redirect_stdout(printed):
+            materials_list = materials_list.at_temperature(temperature)
+        for line in printed.getvalue().splitlines():
+            _print_once(line)
+
     # scale via conductivity by the fill factor of merged via arrays
     if settings is not None:
         fill_factor_correction = fill_factor_correction or settings.get('fill_factor_correction', False)
     fill_factor_correction = _apply_fill_factor_correction(allpolygons, materials_list, metals_list, fill_factor_correction)
 
+    # leave out the chips of the stackup that are not in this layout
+    if metals_list is not None:
+        dielectrics_list, lines = dielectrics_in_layout(dielectrics_list, metals_list, allpolygons)
+        for line in lines:
+            _print_once(line)
+
     # add geometries and return list of used materials
     CSX, CSX_materials_list = addGeometry_to_CSX (CSX, excite_portnumbers,simulation_ports,FDTD, materials_list, dielectrics_list, metals_list, allpolygons, fill_factor_correction)
-    CSX, CSX_materials_list = addDielectrics_to_CSX (CSX, CSX_materials_list,  materials_list, dielectrics_list, allpolygons, margin, addPEC=False)
+    CSX, CSX_materials_list = addDielectrics_to_CSX (CSX, CSX_materials_list,  materials_list, dielectrics_list, allpolygons, margin, addPEC=False, metals_list=metals_list)
 
     # add ports, return CSX and port metadata for saving to JSON
     CSX = addPorts_to_CSX (CSX, excite_portnumbers,simulation_ports,FDTD, materials_list, dielectrics_list, metals_list, allpolygons)
@@ -980,7 +1324,60 @@ def setupSimulation (excite_portnumbers=None,
     return FDTD
 
 
-def runSimulation (excite_portnumbers=None, 
+@contextlib.contextmanager
+def _c_number_format ():
+  # openEMS and CSXCAD write the numbers of their XML files in the C library's number format (locale).
+  # A program that has set the locale from the environment, as Qt does from LANG, then gets decimal
+  # commas (endCriteria="0,0001" with LANG=de_DE), which the openEMS binary does not read as the number,
+  # and the CSX hash changes. Written with the C number format, then the previous one is set again.
+  previous = locale.setlocale(locale.LC_NUMERIC)
+  locale.setlocale(locale.LC_NUMERIC, 'C')
+  try:
+    yield
+  finally:
+    locale.setlocale(locale.LC_NUMERIC, previous)
+
+
+def _write_model_xml (FDTD, CSX, filename, excitation_path, run_options):
+    # The complete openEMS model, FDTD setup (excitation, end criteria, boundaries) and CSX, as the
+    # openEMS binary reads it: FDTD.Write2XML, openEMS v0.37.0 and newer. Older versions only write
+    # the CSX (geometry, mesh, ports), which AppCSXCAD shows but the openEMS binary can't run.
+    # Engine, GPU device, thread count and verbosity are command line options of openEMS, never part
+    # of the file: the printed command has those of run_options, the options of FDTD.Run()
+    if hasattr(FDTD, 'Write2XML'):
+        with _c_number_format():
+            written = FDTD.Write2XML(filename)
+        if written:
+            command = f'openEMS {os.path.basename(filename)}'
+            for key, option in (('engine', '--engine'), ('gpu_device', '--gpu-device'),
+                                ('numThreads', '--numThreads'), ('verbose', '--verbose')):
+                if run_options.get(key):   # numThreads 0: automatic, the openEMS default
+                    command += f' {option}={run_options[key]}'
+            print(f'openEMS command line: cd "{excitation_path}" && {command}')
+            return
+        # incomplete setup (no excitation): openEMS reports the missing part
+        print(f'[WARNING] openEMS could not write the complete model to {filename}, writing the geometry only')
+    else:
+        _print_once('[INFO] This openEMS writes the geometry, mesh and ports to the model file, but not the FDTD setup: '
+                    'running the model file from the command line needs openEMS v0.37.0 or newer')
+    with _c_number_format():
+        CSX.Write2XML(filename)
+
+
+def _hash_of_CSX (CSX, excitation_path):
+    # hash of the CSX file (geometry, mesh, ports) alone, as before the model file held the FDTD setup
+    # too: results simulated with an earlier version keep their hash. The FDTD setup comes from the
+    # model script, whose hash is part of the model hash.
+    CSX_file = os.path.join(excitation_path, 'hash_CSX.xml')
+    with _c_number_format():
+        CSX.Write2XML(CSX_file)
+    try:
+        return calculate_sha256_of_file(CSX_file)
+    finally:
+        os.remove(CSX_file)
+
+
+def runSimulation (excite_portnumbers=None,
                    FDTD=None, 
                    sim_path=None, 
                    model_basename=None, 
@@ -991,6 +1388,7 @@ def runSimulation (excite_portnumbers=None,
                    numThreads=None,
                    resonance_estimation=False,
                    engine=None,
+                   gpu_device=None,
                    settings=None):
     # This function runs the actual simulation in openEMS
 
@@ -1014,6 +1412,7 @@ def runSimulation (excite_portnumbers=None,
             numThreads         = settings.get('numThreads', 0)
             resonance_estimation = settings.get('resonance_estimation', False)
             engine             = settings.get('engine', None)
+            gpu_device         = settings.get('gpu_device', None)
         else:
             print('If positional parameters are not defined in setupSimulation, you must provide valid "settings" dictionary instead')                
             exit(1)
@@ -1032,12 +1431,15 @@ def runSimulation (excite_portnumbers=None,
     if numThreads is None:
         numThreads = 0
 
-    # engine is optional, e.g. 'gpu' for the GPU engine of openEMS. If not set, the
-    # engine option is not passed and openEMS uses its default (multithreaded CPU engine)
-    run_options = {'numThreads': numThreads}
-    if engine:
-        run_options['engine'] = engine
-        _check_engine(engine)
+    # engine is optional: 'gpu' for the GPU engine of openEMS, 'cpu' for its new CPU engine.
+    # The value is passed to openEMS as it is. If not set, the engine option is not passed
+    # and openEMS uses its default (the multithreaded SSE engine).
+    # gpu_device is optional: the GPU of the GPU engine (default: the best device).
+    # verbose 1: openEMS prints the model statistics (cells, memory, timestep) and, for the GPU
+    # engine, the list of GPU devices, about 30 lines per excitation
+    run_options = {'numThreads': numThreads, 'verbose': 1}
+    engine_options, used_engine = _engine_options(engine, gpu_device)
+    run_options.update(engine_options)
        
 
     # Write JSON with port information to simulation data directory, used for external de-embedding
@@ -1053,10 +1455,11 @@ def runSimulation (excite_portnumbers=None,
     excitation_path = utilities.get_excitation_path (sim_path, excite_portnumbers)
 
     if not postprocess_only:
-        # write CSX file
+        # write the model file: the complete openEMS model (FDTD setup + CSX), which the openEMS
+        # binary can run from the command line
         CSX_file = os.path.join(excitation_path, model_basename + '.xml')
         CSX = FDTD.GetCSX()
-        CSX.Write2XML(CSX_file)
+        _write_model_xml(FDTD, CSX, CSX_file, excitation_path, run_options)
 
         # Check if we can read a hash file from the result folder
         existing_data_hash = get_hash_from_data_folder(excitation_path)
@@ -1070,7 +1473,7 @@ def runSimulation (excite_portnumbers=None,
         # editing your own post-processing/plotting code below that call still doesn't force a
         # re-solve.
         caller_frame = inspect.stack()[1]
-        CSX_hash = calculate_sha256_of_file(CSX_file)
+        CSX_hash = _hash_of_CSX(CSX, excitation_path)
         script_hash = calculate_script_hash_up_to_line(caller_frame.filename, caller_frame.lineno)
         model_hash = calculate_combined_hash([CSX_hash, script_hash])
         model_changed = (existing_data_hash != model_hash) or force_simulation
@@ -1149,8 +1552,8 @@ def runSimulation (excite_portnumbers=None,
                     logfile.write('Simulation using automatic thread count set by solver\n')
                 else:
                     logfile.write(f'Simulation enforcing numThreads={numThreads} in model file\n')
-                if engine:
-                    logfile.write(f'Simulation using openEMS engine={engine}\n')
+                if used_engine:
+                    logfile.write(f'Simulation using openEMS engine={used_engine}\n')
                 computer_name = socket.gethostname()
                 logfile.write(f'Host name: {computer_name} \n')
                 logfile.write(f'openEMS solve time for this excitation: {run_time_seconds} seconds\n')
@@ -1197,6 +1600,12 @@ def runOpenEMS (excite_ports, settings):
 
         numThreads = settings.get('numThreads', 0)
 
+        # before the simulation, not when the S-parameters are written after it
+        wrong_numbers = simulation_ports.check_port_numbers()
+        if wrong_numbers:
+            print('[ERROR]', wrong_numbers)
+            sys.exit(1)
+
         # calculate wavelength and max_cellsize in project units
         wavelength_air = 3e8/fstop / unit
         max_cellsize = (wavelength_air)/(np.sqrt(materials_list.eps_max)*cells_per_wavelength) 
@@ -1227,9 +1636,11 @@ def runOpenEMS (excite_ports, settings):
                                 model_basename, 
                                 preview_only, 
                                 False,
+                                no_gui = settings.get('no_gui', False),
                                 numThreads = numThreads,
                                 resonance_estimation = settings.get('resonance_estimation', False),
-                                engine = settings.get('engine', None))        
+                                engine = settings.get('engine', None),
+                                gpu_device = settings.get('gpu_device', None))        
     
 
         # Initialize an empty matrix for S-parameters
