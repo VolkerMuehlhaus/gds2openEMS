@@ -58,7 +58,7 @@ elements later in the file.
 | `Name`                     | yes      | —       | Material name, referenced elsewhere as `Material="..."`. |
 | `Type`                     | yes      | —       | `Conductor`, `Dielectric`, `Semiconductor`, or `Resistor`. |
 | `Permittivity`              | no       | `1`     | Relative permittivity (εr). |
-| `DielectricLossTangent`     | no       | `0`     | Loss tangent. |
+| `DielectricLossTangent`     | no       | `0`     | Loss tangent (tanδ) of a dielectric — see [Dielectric loss tangent](#dielectric-loss-tangent) below. |
 | `Conductivity`               | no       | `0`     | Conductivity in S/m. Used for `Conductor`/`Semiconductor` materials. |
 | `Rs`                        | no       | `0`     | Sheet resistance in Ω/square. Used for `Resistor` materials (paired with a zero-thickness `Type="sheet"` layer). |
 | `TC1`, `TC2`, `TNom`, `TMin`, `TMax` | no | — | Temperature coefficients of `Conductivity` or `Rs` (1/K, 1/K²) with the temperature of the given value and the valid range in °C, as in SPICE (`schemaVersion="4.0"`, stackup reader 1.12.0). `settings['temperature']` (°C) builds the model at that temperature, with a warning outside `TMin`..`TMax`; without it the values are used as they are. See "Temperature coefficients" in gds2palace's `XML_stackup_format.md`. |
@@ -85,6 +85,12 @@ elements later in the file.
   <Material Name="RSIL" Type="Resistor" Rs="7" Color="d0d0d0"/>
 </Materials>
 ```
+
+### Dielectric loss tangent
+
+`DielectricLossTangent` is one number for all frequencies, as in a datasheet. A value above 0 is included in the openEMS model, see [Dielectric loss tangent](userguide_md_format/Using_OpenEMS_Python_with_IHP_SG13G2_v3.md#dielectric-loss-tangent) in the user's guide. It makes the simulation slower; with 0, the dielectric has no such loss.
+
+It is used for dielectrics and semiconductors. For conductors and resistors it has no effect.
 
 ## `<ELayers>`
 

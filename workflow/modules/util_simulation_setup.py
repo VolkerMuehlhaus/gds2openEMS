@@ -31,6 +31,7 @@ import io
 from . import util_utilities as utilities
 from . import util_resonance_estimation as _resonance_estimation   # name differs from the runSimulation() option
 from . import util_meshlines
+from . import util_debye_fit
 from .util_stackup_reader import PEC_MATERIAL_NAME, layer_text
 from . import util_stackup_reader
 
@@ -521,7 +522,44 @@ def _warn_equal_priority_overlaps (boxes):
                       f'({priority_a}): which one fills the overlap is not defined. Give one of them a higher Priority.')
 
 
-def addGeometry_to_CSX (CSX, excite_portnumbers,simulation_ports,FDTD, materials_list, dielectrics_list, metals_list, allpolygons, fill_factor_correction=False):
+def _has_loss_tangent (material):
+    # metals and resistors have their loss from the conductivity; a loss tangent there only costs run time
+    return material is not None and material.tand > 0 and material.type not in ('CONDUCTOR', 'RESISTOR')
+
+
+def _add_material (CSX, name, material, sigma, tand_band=None):
+    """CSXCAD material `name` for a stackup material, with conductivity `sigma` (S/m).
+
+    A DielectricLossTangent > 0 is included as a sum of Debye terms, fitted to Permittivity and loss tangent in the
+    band tand_band=(fstart, fstop) in Hz (util_debye_fit)."""
+    if not _has_loss_tangent(material):
+        return CSX.AddMaterial(name, kappa=sigma, epsilon=material.eps)
+
+    from CSXCAD.CSProperties import CSPropDebyeMaterial
+
+    eps_inf, poles = util_debye_fit.fit_wideband_debye(material.eps, material.tand, *(tand_band or (None, None)))
+    CSX_material = CSPropDebyeMaterial(CSX.GetParameterSet(), order=len(poles), epsilon=eps_inf, kappa=sigma)
+    CSX_material.SetName(name)
+    for order, (delta_eps, relax_time) in enumerate(poles):
+        CSX_material.SetDispersiveMaterialProperty(order, eps_delta=delta_eps, eps_relax=relax_time)
+    CSX.AddProperty(CSX_material)
+    return CSX_material
+
+
+def _loss_tangent_note (materials_list, dielectrics_list, metals_list, allpolygons):
+    """One line for the log about the materials of this model with a loss tangent, None without any."""
+    names = [d.material for d in dielectrics_list.dielectrics]
+    if metals_list is not None:
+        for layernum in dict.fromkeys(poly.layernum for poly in allpolygons.polygons):
+            names += [metal.material for metal in metals_list.getallbylayernumber(layernum) or []]
+    lossy = [name for name in dict.fromkeys(names) if _has_loss_tangent(materials_list.get_by_name(name))]
+    if not lossy:
+        return None
+    return (f"Loss tangent included: {', '.join(lossy)}. This is slow with the standard engine of openEMS, "
+            "use settings['engine'] = 'gpu' or 'cpu'.")
+
+
+def addGeometry_to_CSX (CSX, excite_portnumbers,simulation_ports,FDTD, materials_list, dielectrics_list, metals_list, allpolygons, fill_factor_correction=False, tand_band=None):
 # Add polygons   
 
     # hold CSX material definitions, but only for stackup materials that are actually used
@@ -565,10 +603,10 @@ def addGeometry_to_CSX (CSX, excite_portnumbers,simulation_ports,FDTD, materials
                         # create CSX material, was not used before
                         if suffix:
                             material = materials_list.get_by_name(metal.material)
-                            CSX_material = CSX.AddMaterial(materialname, kappa=material.sigma*fill_factor, epsilon=material.eps)
+                            CSX_material = _add_material(CSX, materialname, material, material.sigma*fill_factor, tand_band)
                         else:
                             material = materials_list.get_by_name(materialname)
-                            CSX_material = CSX.AddMaterial(material.name, kappa=material.sigma, epsilon=material.eps)
+                            CSX_material = _add_material(CSX, material.name, material, material.sigma, tand_band)
                         CSX_materials_list.update({materialname: CSX_material})
                         # set color for IHP layers, if available, so that we see that color in AppCSXCAD 3D view
                         if material.color:   # None without a Color attribute
@@ -731,7 +769,7 @@ def dielectrics_in_layout (dielectrics_list, metals_list, allpolygons):
     return result, lines
 
 
-def addDielectrics_to_CSX (CSX, CSX_materials_list,  materials_list, dielectrics_list, allpolygons, margin, addPEC, metals_list=None):
+def addDielectrics_to_CSX (CSX, CSX_materials_list,  materials_list, dielectrics_list, allpolygons, margin, addPEC, metals_list=None, tand_band=None):
 # Add dielectric layers (these extend through simulation area and have no polygons in GDSII)
 # metals_list: for the CSXCAD priorities (csx_priorities()), only needed with Priority in the stackup
 
@@ -753,7 +791,7 @@ def addDielectrics_to_CSX (CSX, CSX_materials_list,  materials_list, dielectrics
             materialname = materialname + '_1'
             
         # create CSX material
-        CSX_material = CSX.AddMaterial(materialname, kappa=material.sigma, epsilon=material.eps)
+        CSX_material = _add_material(CSX, materialname, material, material.sigma, tand_band)
         CSX_materials_list.update({materialname: CSX_material})
         # set color for IHP layers, if available
         if material.color:   # None without a Color attribute
@@ -1177,7 +1215,9 @@ def setupSimulation (excite_portnumbers=None,
                      air_around=0, 
                      field_dumps=False,
                      settings=None,
-                     fill_factor_correction=False):
+                     fill_factor_correction=False,
+                     fstart=None,
+                     fstop=None):
 
     # This is the unction for model creation because we need to create and run separate CSX
     # for each excitation. For S11,S21 we only need to excite port 1, but for S22,S12
@@ -1281,9 +1321,18 @@ def setupSimulation (excite_portnumbers=None,
         for line in lines:
             _print_once(line)
 
+    # loss tangent of dielectrics: fitted over the frequency range of the model
+    if settings is not None:
+        fstart, fstop = settings.get('fstart', fstart), settings.get('fstop', fstop)
+    tand_band = (fstart, fstop)
+    if materials_list is not None:
+        note = _loss_tangent_note(materials_list, dielectrics_list, metals_list, allpolygons)
+        if note:
+            _print_once(note)
+
     # add geometries and return list of used materials
-    CSX, CSX_materials_list = addGeometry_to_CSX (CSX, excite_portnumbers,simulation_ports,FDTD, materials_list, dielectrics_list, metals_list, allpolygons, fill_factor_correction)
-    CSX, CSX_materials_list = addDielectrics_to_CSX (CSX, CSX_materials_list,  materials_list, dielectrics_list, allpolygons, margin, addPEC=False, metals_list=metals_list)
+    CSX, CSX_materials_list = addGeometry_to_CSX (CSX, excite_portnumbers,simulation_ports,FDTD, materials_list, dielectrics_list, metals_list, allpolygons, fill_factor_correction, tand_band=tand_band)
+    CSX, CSX_materials_list = addDielectrics_to_CSX (CSX, CSX_materials_list,  materials_list, dielectrics_list, allpolygons, margin, addPEC=False, metals_list=metals_list, tand_band=tand_band)
 
     # add ports, return CSX and port metadata for saving to JSON
     CSX = addPorts_to_CSX (CSX, excite_portnumbers,simulation_ports,FDTD, materials_list, dielectrics_list, metals_list, allpolygons)
@@ -1628,7 +1677,9 @@ def runOpenEMS (excite_ports, settings):
                                 margin, 
                                 unit, 
                                 xy_mesh_function=util_meshlines.create_xy_mesh_from_polygons,
-                                fill_factor_correction=settings.get('fill_factor_correction', False))
+                                fill_factor_correction=settings.get('fill_factor_correction', False),
+                                fstart=fstart,
+                                fstop=fstop)
             
             runSimulation  ([port.portnumber], 
                                 FDTD, 
