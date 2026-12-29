@@ -58,7 +58,7 @@ elements later in the file.
 | `Name`                     | yes      | —       | Material name, referenced elsewhere as `Material="..."`. |
 | `Type`                     | yes      | —       | `Conductor`, `Dielectric`, `Semiconductor`, or `Resistor`. |
 | `Permittivity`              | no       | `1`     | Relative permittivity (εr). |
-| `DielectricLossTangent`     | no       | `0`     | Loss tangent (tanδ). When nonzero, and `setupSimulation()` is given a simulation frequency range (`settings['fstart']`/`settings['fstop']`, or positional `fstart`/`fstop`), this material is automatically realized as a dispersive (frequency-dependent) wideband Debye material instead of a plain, frequency-independent one — see [Dielectric loss tangent / dispersive materials](#dielectric-loss-tangent--dispersive-materials) below. Without a frequency range, tanδ has no effect (same as before this feature existed). |
+| `DielectricLossTangent`     | no       | `0`     | Loss tangent (tanδ) of a dielectric — see [Dielectric loss tangent](#dielectric-loss-tangent) below. |
 | `Conductivity`               | no       | `0`     | Conductivity in S/m. Used for `Conductor`/`Semiconductor` materials. |
 | `Rs`                        | no       | `0`     | Sheet resistance in Ω/square. Used for `Resistor` materials (paired with a zero-thickness `Type="sheet"` layer). |
 | `TC1`, `TC2`, `TNom`, `TMin`, `TMax` | no | — | Temperature coefficients of `Conductivity` or `Rs` (1/K, 1/K²) with the temperature of the given value and the valid range in °C, as in SPICE (`schemaVersion="4.0"`, stackup reader 1.12.0). `settings['temperature']` (°C) builds the model at that temperature, with a warning outside `TMin`..`TMax`; without it the values are used as they are. See "Temperature coefficients" in gds2palace's `XML_stackup_format.md`. |
@@ -86,40 +86,11 @@ elements later in the file.
 </Materials>
 ```
 
-### Dielectric loss tangent / dispersive materials
+### Dielectric loss tangent
 
-`DielectricLossTangent` is a single, frequency-independent number in the XML, as measured or
-specified for the material (datasheets normally quote it this way too, without "measured at"
-qualification). A real dielectric's loss is never actually frequency-independent — the
-Kramers-Kronig relations require it to vary with frequency — so applying it as-is at every
-simulated frequency is itself an approximation, just a much better one than the alternative of
-ignoring it.
+`DielectricLossTangent` is one number for all frequencies, as in a datasheet. A value above 0 is included in the openEMS model, see [Dielectric loss tangent](userguide_md_format/Using_OpenEMS_Python_with_IHP_SG13G2_v3.md#dielectric-loss-tangent) in the user's guide. It makes the simulation slower; with 0, the dielectric has no such loss.
 
-When `setupSimulation()` is given the simulation's frequency range (`settings['fstart']`/
-`settings['fstop']`, or positional `fstart`/`fstop`), any material with
-`DielectricLossTangent > 0` is automatically converted into a dispersive `CSPropDebyeMaterial`,
-using a causal, multi-pole ("wideband" / Djordjevic-Sarkar-style) Debye fit
-(`util_debye_fit.fit_wideband_debye()`) that reproduces the declared `Permittivity` and
-`DielectricLossTangent` as closely as causality allows across `[fstart, fstop]`. This is the
-standard model for exactly this situation (a single eps_r/tanδ datasheet value that needs to
-become a causal broadband material) — a single-pole Debye model only matches the nominal
-values at the one frequency it was fitted to and drifts away from them elsewhere in the band; a
-Lorentz/Drude model (also available in CSXCAD, as `CSPropLorentzMaterial`) represents a
-resonant response, which is physically the wrong mechanism for ordinary dielectric loss
-(orientation-polarization relaxation, i.e. Debye).
-
-For a very lossy material simulated across many decades, the fitted real permittivity will
-show some roll-off with frequency rather than staying exactly at the nominal `Permittivity`
-value — this is the same causality constraint, not a fitting defect, and is bigger the larger
-`DielectricLossTangent` is and the wider `[fstart, fstop]` is.
-
-No change to the XML file itself is needed to use this — existing `DielectricLossTangent`
-values are picked up automatically. Without a frequency range passed to `setupSimulation()`,
-behavior is unchanged from before this feature existed: tanδ has no effect, and a one-time
-`NOTE:` is printed per affected material. See
-[`more_examples/loss_tangent/`](../more_examples/loss_tangent/)
-for a worked example comparing simulated results, with and without this feature, against the
-closed-form textbook microstrip attenuation formula.
+It is used for dielectrics and semiconductors. For conductors and resistors it has no effect.
 
 ## `<ELayers>`
 

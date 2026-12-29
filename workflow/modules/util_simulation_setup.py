@@ -530,14 +530,14 @@ def _has_loss_tangent (material):
 def _add_material (CSX, name, material, sigma, tand_band=None):
     """CSXCAD material `name` for a stackup material, with conductivity `sigma` (S/m).
 
-    tand_band=(fstart, fstop) in Hz: a DielectricLossTangent > 0 is included, as a sum of Debye terms fitted to
-    Permittivity and loss tangent in this band (util_debye_fit). None: the loss tangent is ignored."""
-    if tand_band is None or not _has_loss_tangent(material):
+    A DielectricLossTangent > 0 is included as a sum of Debye terms, fitted to Permittivity and loss tangent in the
+    band tand_band=(fstart, fstop) in Hz (util_debye_fit)."""
+    if not _has_loss_tangent(material):
         return CSX.AddMaterial(name, kappa=sigma, epsilon=material.eps)
 
     from CSXCAD.CSProperties import CSPropDebyeMaterial
 
-    eps_inf, poles = util_debye_fit.fit_wideband_debye(material.eps, material.tand, *tand_band)
+    eps_inf, poles = util_debye_fit.fit_wideband_debye(material.eps, material.tand, *(tand_band or (None, None)))
     CSX_material = CSPropDebyeMaterial(CSX.GetParameterSet(), order=len(poles), epsilon=eps_inf, kappa=sigma)
     CSX_material.SetName(name)
     for order, (delta_eps, relax_time) in enumerate(poles):
@@ -546,19 +546,17 @@ def _add_material (CSX, name, material, sigma, tand_band=None):
     return CSX_material
 
 
-def _loss_tangent_note (materials_list, dielectrics_list, metals_list, allpolygons, ignore_tand):
+def _loss_tangent_note (materials_list, dielectrics_list, metals_list, allpolygons):
     """One line for the log about the materials of this model with a loss tangent, None without any."""
     names = [d.material for d in dielectrics_list.dielectrics]
     if metals_list is not None:
-        layers = {poly.layernum for poly in allpolygons.polygons}
-        names += [metal.material for metal in metals_list.metals if metal.layernum in layers]
+        for layernum in dict.fromkeys(poly.layernum for poly in allpolygons.polygons):
+            names += [metal.material for metal in metals_list.getallbylayernumber(layernum) or []]
     lossy = [name for name in dict.fromkeys(names) if _has_loss_tangent(materials_list.get_by_name(name))]
     if not lossy:
         return None
-    if ignore_tand:
-        return (f"[NOTE] Loss tangent ignored: {', '.join(lossy)}. To include it, set settings['ignore_tand'] = False "
-                "(longer run time, use the GPU engine).")
-    return f"Loss tangent included: {', '.join(lossy)}. This takes much longer on the CPU, use the GPU engine."
+    return (f"Loss tangent included: {', '.join(lossy)}. This is slow with the standard engine of openEMS, "
+            "use settings['engine'] = 'gpu' or 'cpu'.")
 
 
 def addGeometry_to_CSX (CSX, excite_portnumbers,simulation_ports,FDTD, materials_list, dielectrics_list, metals_list, allpolygons, fill_factor_correction=False, tand_band=None):
@@ -1218,7 +1216,6 @@ def setupSimulation (excite_portnumbers=None,
                      field_dumps=False,
                      settings=None,
                      fill_factor_correction=False,
-                     ignore_tand=True,
                      fstart=None,
                      fstop=None):
 
@@ -1251,7 +1248,6 @@ def setupSimulation (excite_portnumbers=None,
             field_dumps        = settings.get('field_dumps', False)
 
             # calculate maximum cellsize from wavelength in dielectric
-            fstart = settings.get('fstart',None)   # only used for the loss tangent
             fstop = settings.get('fstop',None)
             unit  = settings.get('unit',None)
             cpw   = settings.get('cells_per_wavelength',None)
@@ -1325,12 +1321,12 @@ def setupSimulation (excite_portnumbers=None,
         for line in lines:
             _print_once(line)
 
-    # loss tangent of dielectrics: only on request, it makes openEMS much slower on the CPU
+    # loss tangent of dielectrics: fitted over the frequency range of the model
     if settings is not None:
-        ignore_tand = settings.get('ignore_tand', ignore_tand)
-    tand_band = None if ignore_tand else (fstart, fstop)
+        fstart, fstop = settings.get('fstart', fstart), settings.get('fstop', fstop)
+    tand_band = (fstart, fstop)
     if materials_list is not None:
-        note = _loss_tangent_note(materials_list, dielectrics_list, metals_list, allpolygons, ignore_tand)
+        note = _loss_tangent_note(materials_list, dielectrics_list, metals_list, allpolygons)
         if note:
             _print_once(note)
 
@@ -1681,7 +1677,9 @@ def runOpenEMS (excite_ports, settings):
                                 margin, 
                                 unit, 
                                 xy_mesh_function=util_meshlines.create_xy_mesh_from_polygons,
-                                fill_factor_correction=settings.get('fill_factor_correction', False))
+                                fill_factor_correction=settings.get('fill_factor_correction', False),
+                                fstart=fstart,
+                                fstop=fstop)
             
             runSimulation  ([port.portnumber], 
                                 FDTD, 

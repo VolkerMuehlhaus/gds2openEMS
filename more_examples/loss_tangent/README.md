@@ -1,14 +1,14 @@
 # Dielectric loss tangent in openEMS: microstrip test
 
-So far, gds2openEMS ignores `DielectricLossTangent` in the stackup file: all dielectrics are simulated without loss. This example tests a prepared implementation that adds the loss tangent to the openEMS model. It is based on [PR #52](https://github.com/VolkerMuehlhaus/gds2openEMS/pull/52) by EngGhaith, with one fix in the material fit.
+gds2openEMS includes the `DielectricLossTangent` of the stackup file in the openEMS model. This example tests how well that works. The feature and this example are based on [PR #52](https://github.com/VolkerMuehlhaus/gds2openEMS/pull/52) by EngGhaith.
 
 The test case is a textbook microstrip line on FR4, simulated with and without loss tangent and compared with the textbook formula for dielectric loss.
 
 ## Key facts
 
-- The extra loss from the loss tangent matches the textbook formula **within −1 % to +2 %**.
+- The extra loss from the loss tangent matches the textbook formula **within −0.4 % to +2.3 %**.
 - The permittivity stays right: the line's electrical length changes by less than 1 % when the loss tangent is switched on.
-- On the CPU, a lossy dielectric makes the simulation **7× to 30× slower**. On the GPU, it is only about **3× slower**. Use the GPU engine for models with loss tangent.
+- With the standard engine of openEMS, a lossy dielectric makes this simulation **5× to 36× slower**. With the GPU engine or the new CPU engine, it is only **2× to 3× slower**. Use one of these for models with loss tangent.
 
 ## How openEMS models a loss tangent
 
@@ -27,36 +27,42 @@ The line is 100 mm long, 50 Ω, on 1.6 mm FR4 with εr = 4.3 and tan δ = 0.02, 
 
 ![Extra loss from tan δ, openEMS vs textbook](results/plots/extra_loss.png)
 
-The simulated extra loss grows from 0.30 dB at 1 GHz to 1.30 dB at 4 GHz. It agrees with the textbook formula for microstrip dielectric loss (Pozar, *Microwave Engineering*) within −1 % to +2 %.
+The simulated extra loss grows from 0.31 dB at 1 GHz to 1.29 dB at 4 GHz. It agrees with the textbook formula for microstrip dielectric loss (Pozar, *Microwave Engineering*) within −0.4 % to +2.3 %.
 
 ## Step 2: Does the permittivity stay right?
 
-A loss model should add loss without changing the line's electrical length. From the phase of S21, the effective permittivity of the lossy line differs from the lossless one by at most ±0.8 %. That is exactly the small ε′ ripple of the fitted model shown above, so openEMS reproduces the fitted material faithfully.
+A loss model should add loss without changing the line's electrical length. From the phase of S21, the effective permittivity of the lossy line differs from the lossless one by at most ±0.9 %. That is exactly the small ε′ ripple of the fitted model shown above, so openEMS reproduces the fitted material faithfully.
 
 The group delay of the lossy line is about 0.7 % shorter. This is not an error: it follows from the slowly falling ε′ that a constant loss tangent requires, and the fitted model predicts the same value. A real FR4 line shows the same effect.
 
 ## Step 3: What does it cost in run time?
 
-openEMS computes the Debye material on the CPU with a single thread only. A lossy dielectric therefore slows the CPU engine down a lot. The GPU engine computes it on the GPU, at much less cost:
+The standard engine of openEMS computes the Debye material with a single thread only. A lossy dielectric therefore slows it down a lot. The new CPU engine (`settings['engine'] = 'cpu'`, experimental in openEMS) uses all its threads for it, and the GPU engine computes it on the GPU:
 
-| Machine | CPU, lossless | CPU, lossy | GPU, lossless | GPU, lossy |
+| Machine | Dielectric | Standard engine | `'cpu'` | `'gpu'` |
 |---|---|---|---|---|
-| hpz2 (Ryzen AI Max+ 395, Radeon 8060S) | 3.9 s | 27 s | 0.5 s | 1.3 s |
-| Windows laptop (Ryzen 7 5800H, RTX 3060 Laptop) | 12 s | 364 s | 0.9 s | 3.0 s |
+| hpz2 (Ryzen AI Max+ 395, Radeon 8060S) | lossless | 3.7 s | 0.9 s | 0.5 s |
+| | lossy | 20 s | 1.7 s | 1.2 s |
+| Windows laptop (Ryzen 7 5800H, RTX 3060 Laptop) | lossless | 8.2 s | 2.2 s | 1.0 s |
+| | lossy | 293 s | 6.4 s | 2.0 s |
 
-- On the CPU, the lossy line takes 7× (hpz2) to 30× (laptop) as long as the lossless one.
-- On the GPU, it takes about 3× as long.
-- For the lossy line, the GPU was 21× (hpz2) and 120× (laptop) faster than the CPU.
+- With the standard engine, the lossy line takes 5× (hpz2) to 36× (laptop) as long as the lossless one.
+- With the other two engines, it takes 2× to 3× as long.
 
-CPU and GPU give the same results.
+All engines give the same results, see [Test details](#test-details).
 
 ## Using it
 
-The implementation is prepared, but not yet part of gds2openEMS. The plan:
+Set `DielectricLossTangent` of the material in the stackup file, and choose a fast engine in the model script:
 
-- The loss tangent stays off by default, because of the CPU run time. A setting will switch it on.
+```python
+settings['engine'] = 'gpu'     # or 'cpu' without a GPU
+```
+
+- The log names the materials with a loss tangent. To simulate without it, set it to 0 in the stackup file.
 - The fit uses `settings['fstart']` and `settings['fstop']` of the model. Inside that band, the loss tangent is reproduced; outside, it is not.
-- With the loss tangent switched on, run the model on the GPU (`settings['engine'] = 'gpu'`).
+
+See [Dielectric loss tangent](../../doc/userguide_md_format/Using_OpenEMS_Python_with_IHP_SG13G2_v3.md#dielectric-loss-tangent) in the user's guide.
 
 ## Model details
 
@@ -69,7 +75,7 @@ The implementation is prepared, but not yet part of gds2openEMS. The plan:
 | Band | 1–4 GHz |
 | Mesh | 0.11 M cells, 200 µm at the strip edges, PEC boundaries |
 | End criterion | −40 dB |
-| Debye fit | 5 relaxation terms (default of the fit, 4 per decade) |
+| Debye fit | 4 relaxation terms (2 per decade) |
 
 The textbook formula is Pozar's microstrip dielectric attenuation, α_d = k₀·εr·(ε_eff − 1)·tan δ / (2·√ε_eff·(εr − 1)), with ε_eff taken from the phase of the lossless simulation.
 
@@ -87,8 +93,8 @@ Files:
 | CPU | AMD Ryzen AI Max+ PRO 395, 16 cores | AMD Ryzen 7 5800H, 8 cores |
 | GPU | AMD Radeon 8060S, built-in, HIP | NVIDIA RTX 3060 Laptop, 6 GB, HIP |
 | OS | Linux | Windows 11 |
-| openEMS | v0.37.0-33-g53a4264 | v0.37.0-38-gd686f1d (Windows test package) |
-| CPU threads chosen by openEMS, lossy | 3 | not recorded |
-| Timesteps, lossless / lossy | 18,791 / 18,829 | 18,791 / 18,829 (CPU lossy: 18,278) |
+| openEMS | v0.37.0-50-g1d710c2 | v0.37.0-69-g1b46454 (Windows test package) |
+| CPU threads, lossy: standard engine / `'cpu'` | up to 5 / 16 | 3 / 8 |
+| Timesteps, lossless / lossy | 18,791 / 18,829 | 18,791 / 18,829 (standard engine, lossy: 18,278) |
 
-The plotted results are from the GPU runs on hpz2. The laptop's GPU runs gave the same S-parameters; its CPU run of the lossy line deviated by up to 0.04 dB, because it stopped at a slightly different timestep.
+The plotted results are from the GPU runs on the laptop. The other runs gave the same S-parameters within 0.0004, except the lossy line with the laptop's standard engine: it stopped at a different timestep, and S21 deviates by up to 0.04 dB.

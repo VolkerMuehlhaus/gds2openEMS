@@ -31,6 +31,7 @@ Document version: 2026-12-26 (v3)
 [Port parasitics and de-embedding](#port-parasitics-and-de-embedding)
 [Advanced topics](#advanced-topics)
 &ensp;[Forcing the solver thread count](#forcing-the-solver-thread-count)
+&ensp;[Dielectric loss tangent](#dielectric-loss-tangent)  
 &ensp;[Resonance estimation: stop when the result has converged](#resonance-estimation-stop-when-the-result-has-converged)
 &ensp;[Automatic meshing with easyMesh4openEMS](#automatic-meshing-with-easymesh4openems)
 &ensp;[Overriding XML stackup `<Variable>` from the model code](#overriding-xml-stackup-variable-from-the-model-code)
@@ -44,6 +45,7 @@ Document version: 2026-12-26 (v3)
 
 This chapter gives a brief overview of the major changes since the previous edition (v2, March 2025) of this guide, newest first. For the complete, dated change log, see [`CHANGES.md`](https://github.com/VolkerMuehlhaus/gds2openEMS/blob/main/doc/CHANGES.md) in the repository.
 
+- **Loss tangent of dielectrics**: openEMS models include it if the stackup has one. See [Dielectric loss tangent](#dielectric-loss-tangent).
 - **Stackup format 4.0** (0.12.0): layers for thermal models only are left out of openEMS models, and `settings['temperature']` (°C) builds a model at another temperature, with the temperature coefficients of metals and resistors. See [`XML_stackup_format.md`](../XML_stackup_format.md).
 - **More accurate S-parameters** (0.11.0): when all ports are simulated, the small reflections of the ports that are not excited are taken into account, and ports are found by their number, so the order in which a script adds them doesn't matter.
 - **Assemblies of dies and stackup format 3.2** (0.8.1 to 0.10.0): a dielectric with a drawn outline has exactly that size, dies that are not in the layout are left out, and stackups can use Priority for overlapping volumes, a datatype per layer and limits for variables. See [`XML_stackup_format.md`](../XML_stackup_format.md).
@@ -542,6 +544,18 @@ The option is newer than the GPU engine itself. openEMS without it (v0.37.0, and
 Without `settings['engine']`, openEMS built from its current source code takes the engine from the environment variable `OPENEMS_ENGINE`, if it is set. This runs models on another engine without changing them, e.g. on Windows `set OPENEMS_ENGINE=gpu` before `python model.py`. The environment variable is not part of the model script: existing results of an unchanged model are reused, use `settings['force_simulation'] = True` to run it again. gds2openEMS writes the engine used, also one from `OPENEMS_ENGINE`, to `time_information.txt` in the simulation data folder. Older openEMS (v0.37.0, and early builds with the GPU engine) ignores the variable and runs its default engine; gds2openEMS prints a warning then.
 
 With PML boundaries the GPU engine gains most, because the default CPU engine is slow for PML. On an Apple M4 (Metal), `run_line_full2port.py` (PML) ran 3.5 times faster than with the default CPU engine, `run_line_GSG_complex.py` (PEC and MUR boundaries) 1.5 times. The S-parameters differ only slightly, mostly because the run ends at a slightly different timestep. If a part of the model has no GPU implementation, openEMS prints a warning listing it; it then runs on the CPU, and the speed gain is mostly lost.
+
+### Dielectric loss tangent
+
+The openEMS model includes the `DielectricLossTangent` of each dielectric in the stackup file. The log names the materials that have one. To simulate without this loss, set the value to 0 in the stackup file.
+
+**Use the GPU engine (`settings['engine'] = 'gpu'`) or the new CPU engine (`'cpu'`).** openEMS needs extra calculations in every cell of a lossy dielectric. The standard engine does them in a single thread, which can make a model many times slower. The other two are much faster here, see [Running on the GPU](#running-on-the-gpu) and [The new CPU engine](#the-new-cpu-engine).
+
+**The loss is right between `fstart` and `fstop`.** openEMS has no loss tangent that is constant over frequency. gds2openEMS describes the dielectric by a sum of relaxation terms (Debye model) instead, fitted to the permittivity and loss tangent of the stackup over the frequency range of the model. With `fstart = 0`, the fit starts at 1 % of `fstop`, and the loss tangent falls below that.
+
+**The permittivity changes slightly with frequency.** In every real material, loss and a falling permittivity belong together, so the model has a little more than the stackup value at `fstart` and a little less at `fstop`. The difference grows with the loss tangent and with the width of the band. Example: FR4 with tan δ = 0.02 is within ±1 % from 1 to 4 GHz, and within ±3 % from 0 to 40 GHz.
+
+The example [`more_examples/loss_tangent`](https://github.com/VolkerMuehlhaus/gds2openEMS/tree/main/more_examples/loss_tangent) compares the loss of a microstrip line with the textbook formula.
 
 ### Resonance estimation: stop when the result has converged
 

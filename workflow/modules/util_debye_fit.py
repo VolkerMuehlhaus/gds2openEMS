@@ -29,15 +29,16 @@
 # nominal values at one frequency and drifts increasingly far from them away from that point.
 #
 # File history:
-# 05 Oct 2026: initial version, for stackup DielectricLossTangent -> CSPropDebyeMaterial
+# 05 Oct 2026: initial version, for stackup DielectricLossTangent -> CSPropDebyeMaterial (Ghaith Al-Sabagh)
+# 25 Oct 2026: real part of the fit divided by eps_r once instead of twice
+# 29 Dec 2026: 2 poles per decade, ValueError instead of exit(), scipy only loaded for a fit
 
-__version__ = "1.0.0"
+__version__ = "1.1.0"
 
 import numpy as np
-from scipy.optimize import nnls
 
 
-def fit_wideband_debye (eps_r, tand, f_start, f_stop, poles_per_decade=4, samples_per_decade=12,
+def fit_wideband_debye (eps_r, tand, f_start, f_stop, poles_per_decade=2, samples_per_decade=12,
                          extend_decades=0.5, floor_ratio=1e-2, min_poles=4):
   """Fit a causal multi-pole Debye model that reproduces a material's nominal relative
      permittivity `eps_r` and loss tangent `tand` (as given, frequency-independent, in the
@@ -66,10 +67,9 @@ def fit_wideband_debye (eps_r, tand, f_start, f_stop, poles_per_decade=4, sample
         0 Hz is both ill-defined (needs log-spaced poles) and physically meaningless (every
         real dielectric's loss mechanism eventually turns off at low enough frequency)
       f_stop (float): highest frequency of interest, in Hz
-      poles_per_decade (int): Debye pole density. 4 matches observed loss tangent to within
-        roughly 1% per decade of span for typical PCB-laminate-range loss tangents (~0.001 to
-        ~0.03); more poles does not meaningfully improve this, since the residual error is the
-        physical Kramers-Kronig effect described above, not discretization error
+      poles_per_decade (int): Debye pole density. More than 2 hardly improves the fit: what is
+        left is mostly the Kramers-Kronig effect described above. Every pole costs run time and
+        memory in every cell of the material
       samples_per_decade (int): frequency points per decade used only to set up the
         least-squares fit itself (not related to the simulation's own frequency sampling)
       extend_decades (float): the pole ladder (and fit sample points) extend this many extra
@@ -87,6 +87,9 @@ def fit_wideband_debye (eps_r, tand, f_start, f_stop, poles_per_decade=4, sample
         fitted weight came out numerically zero are already dropped), to be passed one by one
         to CSPropDebyeMaterial.SetDispersiveMaterialProperty(order_index, eps_delta=...,
         eps_relax=...)
+
+  Raises:
+      ValueError: no valid frequency range
   """
   if tand <= 0:
     # nothing to fit - caller should use a plain (non-dispersive) material instead; returning
@@ -95,15 +98,15 @@ def fit_wideband_debye (eps_r, tand, f_start, f_stop, poles_per_decade=4, sample
     return eps_r, []
 
   if f_stop is None or f_stop <= 0:
-    print('ERROR: fit_wideband_debye() needs a valid f_stop > 0 to fit DielectricLossTangent='
-          , tand, ' - pass fstart/fstop to setupSimulation() (or settings["fstart"]/["fstop"])')
-    exit(1)
+    raise ValueError("The stackup has a dielectric with a loss tangent. This needs the frequency range of the model: "
+                     "settings['fstart'] and settings['fstop'], or fstart and fstop of setupSimulation()")
 
   f_lo = f_start if (f_start is not None and f_start > 0) else f_stop * floor_ratio
 
   if f_lo >= f_stop:
-    print('ERROR: fit_wideband_debye() needs f_start < f_stop, got f_start=', f_start, ' f_stop=', f_stop)
-    exit(1)
+    raise ValueError(f'The loss tangent needs fstart < fstop, got fstart = {f_start}, fstop = {f_stop}')
+
+  from scipy.optimize import nnls   # here, so that models without loss tangent don't load scipy
 
   # pole ladder: log-spaced, extended beyond [f_lo, f_stop] on both ends
   f_lo_fit = f_lo / (10 ** extend_decades)

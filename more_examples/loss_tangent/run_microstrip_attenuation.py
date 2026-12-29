@@ -16,9 +16,8 @@
 #
 ########################################################################
 
-# Textbook dielectric-attenuation example for the DielectricLossTangent -> wideband Debye
-# dispersive material feature (see ../../doc/XML_stackup_format.md and
-# ../../doc/userguide_md_format/Using_OpenEMS_Python_with_IHP_SG13G2_v3.md).
+# Textbook example for the dielectric loss tangent
+# (see "Dielectric loss tangent" in ../../doc/userguide_md_format/Using_OpenEMS_Python_with_IHP_SG13G2_v3.md).
 #
 # Geometry: a single straight 50-ohm microstrip line, no GDSII file at all (built directly
 # with allpolygons.add_rectangle(), the same way as workflow/run_line_noGDSII.py), on a
@@ -34,7 +33,7 @@
 # standard closed-form dielectric attenuation formula (alpha_d, also Pozar Ch. 3), the expected
 # attenuation in dB/cm at any frequency in the sweep - entirely analytically, with no
 # simulation needed and nothing left unknown. That is the "known answer" this example checks
-# the new dispersive-loss feature against, run with the DielectricLossTangent=0 and
+# the loss tangent against, run with the DielectricLossTangent=0 and
 # DielectricLossTangent=0.02 stackup copies and compared with results/microstrip_design.py.
 #
 # Usage:
@@ -81,6 +80,8 @@ settings['refined_cellsize'] = 200       # um, mesh size at conductor edges
 settings['cells_per_wavelength'] = 15     # coarser background mesh is fine away from the line
 settings['Boundaries'] = ['PEC', 'PEC', 'PEC', 'PEC', 'PEC', 'PEC']
 settings['energy_limit'] = -40
+
+settings['engine'] = 'gpu'   # or 'cpu' without a GPU; the standard engine is very slow with a loss tangent
 
 # ---- geometry (no GDSII, built directly - see workflow/run_line_noGDSII.py) ----
 
