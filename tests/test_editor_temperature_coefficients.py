@@ -185,11 +185,15 @@ def test_type_change_to_dielectric_drops_coefficients(editor):
 @pytest.mark.parametrize("editor", [("", ' Simulators="FEM_EM fem_thermal"')], indirect=True)
 def test_simulator_checkboxes(editor):
     boxes = editor.simulator_checkboxes
-    assert [boxes[n].text() for n in ("FDTD", "FEM_EM", "FEM_thermal")] == ["FDTD", "FEM (EM)", "FEM (thermal)"]
-    assert [boxes[n].isChecked() for n in ("FDTD", "FEM_EM", "FEM_thermal")] == [False, True, True]
+    assert {n: box.text() for n, box in boxes.items()} == {
+        "FDTD": "FDTD", "FEM_EM": "FEM (EM)", "MOM": "MoM", "FEM_thermal": "FEM (thermal)"}
+    assert [n for n, box in boxes.items() if box.isChecked()] == ["FEM_EM", "FEM_thermal"]
     root = editor.tree.getroot()
     boxes["FDTD"].setChecked(True)
     assert root.get("Simulators") == "FDTD FEM_EM FEM_thermal"
+    boxes["MOM"].setChecked(True)
+    assert root.get("Simulators") == "FDTD FEM_EM MOM FEM_thermal"
+    boxes["MOM"].setChecked(False)
     boxes["FEM_EM"].setChecked(False)
     boxes["FEM_thermal"].setChecked(False)
     assert root.get("Simulators") == "FDTD"

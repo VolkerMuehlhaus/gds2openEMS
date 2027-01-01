@@ -40,7 +40,8 @@ newer than `util_stackup_reader.SUPPORTED_SCHEMA_VERSION` (currently `"4.0"`), s
 file may use attributes this version of the reader doesn't know about yet.
 
 `<Stackup Simulators="FDTD FEM_EM FEM_thermal">` (`schemaVersion="4.0"`) names the kinds of simulation a stackup is
-made for: `FDTD` (openEMS), `FEM_EM` (FEM for EM models: Palace, Elmer) and `FEM_thermal` (FEM for thermal models).
+made for: `FDTD` (openEMS), `FEM_EM` (FEM for EM models: Palace, Elmer), `MOM` (method of moments: planar EM solvers of
+other tools, stackup reader 1.12.1) and `FEM_thermal` (FEM for thermal models).
 If it doesn't name `FDTD`, `setupSimulation()` prints a warning and builds the model anyway.
 
 ## `<Materials>`
