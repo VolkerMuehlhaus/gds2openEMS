@@ -6,6 +6,7 @@ This is an (incomplete) list of changes and new features.
 
 The main new features of the last months, with the version that brought them:
 
+- **Loss tangent of dielectrics** from the stackup file in openEMS models (0.13.0)
 - **Stackup format 4.0**: layers for thermal models only, left out of openEMS models; temperature coefficients of metals and resistors; the kinds of simulation a stackup is made for (0.12.0)
 - **More accurate S-parameters** when all ports are simulated; ports found by their number (0.11.0)
 - **Assemblies of dies**: drawn outlines of dielectrics exact, dies that are not in the layout left out (0.10.0)
@@ -20,7 +21,7 @@ The main new features of the last months, with the version that brought them:
 - **Stackup XML editor**: `stackupEditor` (October)
 - **Resonance estimation**: stop when the result has converged (0.6.2)
 
-## From 28-Dec-2026 (not released yet)
+## 28-Dec-2026 to 1-Jan-2027 (0.13.0, released 1-Jan-2027)
 
 **New: loss tangent of dielectrics.** openEMS models now include the `DielectricLossTangent` of the stackup file, as gds2palace does for Palace; before, it was ignored. Results change only for stackups with a value above 0, and such models are simulated again. The bundled stackups have none. Use `settings['engine'] = 'gpu'` or `'cpu'` with it: the standard engine of openEMS is very slow with lossy dielectrics. Older scripts that call `setupSimulation()` without `settings` must pass `fstart` and `fstop` for such a stackup. See [Dielectric loss tangent](userguide_md_format/Using_OpenEMS_Python_with_IHP_SG13G2_v3.md#dielectric-loss-tangent) and the [microstrip example](../more_examples/loss_tangent/README.md). Based on a contribution by EngGhaith ([#52](https://github.com/VolkerMuehlhaus/gds2openEMS/pull/52)). New required package: `scipy`, installed by pip.
 
