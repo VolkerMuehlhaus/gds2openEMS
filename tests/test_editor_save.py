@@ -129,3 +129,12 @@ def test_saving_twice_changes_nothing(tmp_path):
     stackup_writer.save_stackup_tree(ET.ElementTree(root), path)
     with open(path, encoding="utf-8") as f:
         assert f.read() == first
+
+
+def test_the_tests_have_their_own_settings():
+    """conftest.py: the lists of recent files of the user stay as they are"""
+    import tempfile
+    from stackup_editor import stackupEditor
+    own = os.path.realpath(tempfile.gettempdir())
+    store = stackupEditor.QSettings(stackupEditor.RECENT_FILES_ORG, stackupEditor.RECENT_FILES_APP)
+    assert os.path.realpath(store.fileName()).startswith(own)
