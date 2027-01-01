@@ -24,6 +24,12 @@ The main new features of the last months, with the version that brought them:
 
 **New: loss tangent of dielectrics.** openEMS models now include the `DielectricLossTangent` of the stackup file, as gds2palace does for Palace; before, it was ignored. Results change only for stackups with a value above 0, and such models are simulated again. The bundled stackups have none. Use `settings['engine'] = 'gpu'` or `'cpu'` with it: the standard engine of openEMS is very slow with lossy dielectrics. Older scripts that call `setupSimulation()` without `settings` must pass `fstart` and `fstop` for such a stackup. See [Dielectric loss tangent](userguide_md_format/Using_OpenEMS_Python_with_IHP_SG13G2_v3.md#dielectric-loss-tangent) and the [microstrip example](../more_examples/loss_tangent/README.md). Based on a contribution by EngGhaith ([#52](https://github.com/VolkerMuehlhaus/gds2openEMS/pull/52)). New required package: `scipy`, installed by pip.
 
+**Fix, via array merging for vias on derived layers:** a stackup can split the drawn vias of a layer with derived layers, e.g. into those that end on a resistor or a MIM capacitor plate and the rest. `merge_polygon_size` had no effect on such layers, and neither had the fill factor correction. Now they are merged like drawn via layers, never across two plates, and keep a fill factor stored by gds_prepare_for_EM. None of the stackups that come with gds2openEMS has such a layer.
+
+**Fix, derived layers from a layer with several datatypes:** if `purposelist` had more than one datatype, a derived layer used only the last one drawn on a layer that is also in the stackup. It now uses all of them.
+
+**Fix, misleading note "in the file but not read":** `read_gds()` printed it also for shapes that a derived layer uses. It no longer does.
+
 **Fix, too much inductance removed at wide ports (`scripts/deembed_openEMS.py`):** the formula for the port inductance was made for narrow strips. For ports much wider than long it was far too large: 3 times for a port 10 times wider than long, 80 times at 50. The `_deembedded` result then had a negative inductance at the port, and circuit models made from it could be unstable. The script now uses the exact formula for a flat strip. For ports up to 3 times wider than long, the value changes by 8 % or less. The S-parameters without de-embedding were right. To correct an existing result, run the new script again on its Touchstone file.
 
 ## 21-26-Dec-2026 (0.12.0, released 26-Dec-2026)

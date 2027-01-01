@@ -127,6 +127,27 @@ A circular dependency between derived layers is reported as an error.
 </DerivedLayer>
 ```
 
+## Derived layers as via layers
+
+The `<Layer>` entry of a derived layer can have `Type="via"`. This splits the drawn vias of one GDSII layer by what
+they end on, here a plate on layer 146 between the two metals:
+
+```xml
+<!-- vias on the plate, and the rest of them -->
+<DerivedLayer Name="VTFR" Layer="900" Operation="AND">
+  <Operand Layer="66"/>
+  <Operand Layer="146"/>
+</DerivedLayer>
+<DerivedLayer Name="Via4" Layer="901" Operation="NOT">
+  <Operand Layer="66"/>
+  <Operand Layer="146"/>
+</DerivedLayer>
+```
+
+Via array merging (`merge_polygon_size`) and the fill factor correction work on these layers as on drawn via layers
+(in versions after gds2openEMS 0.12.0). The operands are always the single vias, and merging does not connect the
+vias on two different plates.
+
 ## Self-touching ("keyhole") polygon results
 
 If a boolean result is not simply-connected (e.g. it has a real hole, or a `NOT`
