@@ -18,7 +18,7 @@
 
 # Extract objects from layers in GDSII file
 
-__version__ = "1.4.1"
+__version__ = "1.5.0"
 
 import gdstk
 import numpy as np
@@ -564,7 +564,40 @@ def _store_layer_polygons (all_polygons, layerpolygons, target_layer):
     all_polygons.bounding_box.update(target_layer, xmin, xmax, ymin, ymax)
 
 
-def resolve_derived_layers (LPPpolylist, derived_layers, layerlist, purposelist, layer_polygons_gds, layernumber_offset, all_polygons):
+def _merge_layer_vias (metal, vias, maxspacing, layer_polygons, islands_cache):
+  """Via array merging for the vias of one stackup layer. Merged vias must not connect different metal shapes
+  above or below (split_bridging_via_merges).
+
+  Args:
+      metal (metal_layer): the via layer in the stackup, with its neighbors above and below
+      vias (list of point arrays): its unmerged vias
+      maxspacing (float): merge_polygon_size of read_gds
+      layer_polygons (function): layer number -> polygons of a metal layer
+      islands_cache (dict): metal islands per set of metal layer numbers, updated in place
+
+  Returns:
+      list of point arrays: merged vias
+  """
+
+  def neighbor_islands (neighbors):
+    layernums = tuple(sorted(set(int(n.layernum) for n in neighbors if n.is_metal)))
+    if layernums not in islands_cache:
+      islands_cache[layernums] = metal_islands([polygon for num in layernums for polygon in layer_polygons(num)])
+    return islands_cache[layernums]
+
+  merged, num_split, num_floating = split_bridging_via_merges(
+    merge_via_array(vias, maxspacing), vias, neighbor_islands(metal.above), neighbor_islands(metal.below), maxspacing)
+  if num_split > 0:
+    print(f'Via array merging on {metal.name}: {num_split} merged via region(s) connected '
+          'different metal shapes above or below, split by metal connectivity')
+  if num_floating > 0:
+    print(f'Via array merging on {metal.name}: {num_floating} via(s) without metal above and '
+          'below kept unmerged')
+  return merged
+
+
+def resolve_derived_layers (LPPpolylist, derived_layers, layerlist, purposelist, layer_polygons_gds, layernumber_offset, all_polygons,
+                            metals_list=None, merge_polygon_size=0, LPPfillfactors=None, datatypes_read=None):
   """Compute derived layers (boolean operations on other layers) and add requested ones to all_polygons.
 
   Derived layers are processed in dependency order (a derived layer that uses another derived
@@ -573,6 +606,10 @@ def resolve_derived_layers (LPPpolylist, derived_layers, layerlist, purposelist,
   operands do not need to be requested individually. If a derived layer has a non-zero
   Oversize, the boolean result (or, with a single operand, that operand as-is) is grown
   (positive) or shrunk (negative) by that distance before being cached/stored.
+
+  A derived layer that is a via layer in the stackup (e.g. the vias of a layer that end on a resistor or a MIM
+  capacitor plate) gets via array merging and fill factors like a drawn one. It is computed from unmerged vias;
+  derived layers that use it as operand get it unmerged.
 
   Args:
       LPPpolylist (dict): {(layer, datatype): list of ndarray} of the flattened top level cell
@@ -583,7 +620,27 @@ def resolve_derived_layers (LPPpolylist, derived_layers, layerlist, purposelist,
           layer, already populated for natively-extracted layers, updated in place with results
       layernumber_offset (int): offset applied to GDSII layer numbers, same as in read_gds
       all_polygons (all_polygons_list): running result, updated in place for requested derived layers
+      metals_list (metal_layers_list, optional): stackup layers, to find the via layers among the derived ones
+      merge_polygon_size (float, optional): via array merging when > 0, same as in read_gds
+      LPPfillfactors (dict, optional): {(layer, datatype): fill factors stored on vias merged before}
+      datatypes_read (dict, optional): {GDS layer number: datatypes read}, updated in place with the operands' ones
   """
+
+  derived_by_number = {int(derived.layernum): derived for derived in derived_layers.derived_layers}
+
+  def drawn_specs (layernum):
+    # (layer, datatype) pairs of a drawn layer. A layer with a Datatype (a layer id, see util_stackup_reader.layer_id)
+    # is read from that datatype only
+    number, datatype = split_layer_id(layernum)
+    datatypes = purposelist if datatype is None else [datatype]
+    return [LPP for LPP in LPPpolylist if LPP[0] == number - layernumber_offset and LPP[1] in datatypes]
+
+  def drawn_operands (derived):
+    # drawn layers that a derived layer is made from, directly or through other derived layers
+    found = set()
+    for op in map(int, derived.operands):
+      found |= drawn_operands(derived_by_number[op]) if op in derived_by_number else {op}
+    return found
 
   def get_layer_polygons (layernum):
     # already extracted (native layer from main loop, or previously computed derived layer)
@@ -591,26 +648,20 @@ def resolve_derived_layers (LPPpolylist, derived_layers, layerlist, purposelist,
       return layer_polygons_gds[layernum]
 
     # not yet extracted: treat as native GDSII layer and pull it on demand
-    # an operand with a Datatype (a layer id, see util_stackup_reader.layer_id) is read from that datatype only
-    number, datatype = split_layer_id(layernum)
-    layer_gds = number - layernumber_offset
-    datatypes = purposelist if datatype is None else [datatype]
     found_polygons = []
-    for LPP in LPPpolylist:
-      layer = LPP[0]
-      purpose = LPP[1]
-      if (layer == layer_gds) and (purpose in datatypes):
-        found_polygons.extend(LPPpolylist[(layer, purpose)])
+    for LPP in drawn_specs(layernum):
+      found_polygons.extend(LPPpolylist[LPP])
+      if datatypes_read is not None:
+        datatypes_read.setdefault(LPP[0], set()).add(LPP[1])
 
     layer_polygons_gds[layernum] = found_polygons
     return found_polygons
 
-  for derived in derived_layers.get_ordered():
-
-    target_layer = int(derived.layernum)
+  def compute (derived, operand):
+    # polygons of a derived layer, operand: function layer number -> polygons
     operation = 'not' if derived.operation == 'NOT' else derived.operation.lower()
 
-    operand_polygons = [get_layer_polygons(int(op)) for op in derived.operands]
+    operand_polygons = [operand(int(op)) for op in derived.operands]
 
     # fold operands pairwise: (op1 <operation> op2) <operation> op3 ...
     result = operand_polygons[0]
@@ -632,13 +683,51 @@ def resolve_derived_layers (LPPpolylist, derived_layers, layerlist, purposelist,
       # shrinking: join first (use_union), see merge_via_array(); growing separate pieces is already right
       result = _fracture(gdstk.offset(result, derived.oversize, join='miter', tolerance=2, precision=0.001,
                                       use_union=derived.oversize < 0))
+    return result
 
+  def get_unmerged_polygons (layernum):
+    # like get_layer_polygons, with the vias as they were before via array merging
+    if layernum in all_polygons.via_originals:
+      return all_polygons.via_originals[layernum]
+    if layernum in derived_by_number:
+      return compute(derived_by_number[layernum], get_unmerged_polygons)
+    return get_layer_polygons(layernum)
+
+  ordered = derived_layers.get_ordered()
+  for derived in ordered:
     # cache result so later derived layers can use this derived layer as an operand
-    layer_polygons_gds[target_layer] = result
+    layer_polygons_gds[int(derived.layernum)] = compute(derived, get_layer_polygons)
 
-    # only add to output if this derived layer was actually requested
-    if target_layer in layerlist:
-      _store_layer_polygons(all_polygons, result, target_layer)
+  # only add to output if this derived layer was actually requested. After all of them are computed: the metal next
+  # to a via layer, which via array merging looks at, can be a derived layer, too
+  islands_cache = {}
+  for derived in ordered:
+    target_layer = int(derived.layernum)
+    if target_layer not in layerlist:
+      continue
+    result = layer_polygons_gds[target_layer]
+
+    metal = metals_list.getbylayernumber(target_layer) if metals_list is not None else None
+    if metal is not None and metal.is_via and len(result) > 0:
+      sources = drawn_operands(derived)
+      # an operand that is a via layer in the stackup itself is merged already
+      if merge_polygon_size > 0 and any(op in all_polygons.via_originals for op in sources):
+        result = compute(derived, get_unmerged_polygons)
+
+      # fill factors stored on vias merged before: each via of the derived layer has that of the drawn via it is from
+      stored = [LPP for op in sources for LPP in drawn_specs(op)
+                if any(f is not None for f in (LPPfillfactors or {}).get(LPP, []))]
+      if merge_polygon_size > 0 or stored:
+        weights = [1.0] * len(result)
+        if stored:
+          weights, _ = via_fill_factors(result, [polygon for LPP in stored for polygon in LPPpolylist[LPP]],
+                                        [1.0 if f is None else f for LPP in stored for f in LPPfillfactors[LPP]])
+        all_polygons.via_originals[target_layer] = result
+        all_polygons.via_original_weights[target_layer] = weights
+      if merge_polygon_size > 0:
+        result = _merge_layer_vias(metal, result, merge_polygon_size, get_layer_polygons, islands_cache)
+
+    _store_layer_polygons(all_polygons, result, target_layer)
 
 
 def merge_via_array (polygons, maxspacing):
@@ -917,6 +1006,12 @@ def read_gds(filename, layerlist, purposelist=None, metals_list=None, preprocess
     LPPfillfactors = _fill_factors_by_spec(flat_polygons)
 
 
+    def drawn_polygons (layernum):
+      # polygons of one layer as drawn, for the metals next to a via layer
+      number, datatype = split_layer_id(layernum)
+      return [polygon for purp in (purposelist if datatype is None else [datatype])
+              for polygon in LPPpolylist.get((number - layernumber_offset, purp), [])]
+
     # iterate over XML technology metal layers and (optional) dielectric layer boundary spec
     # each GDS layer number once: several stackup layers can use one GDS layer (e.g. MIM and MIM_DK on 36),
     # and every polygon read is given to all of them later (getallbylayernumber); reading the layer again
@@ -963,34 +1058,17 @@ def read_gds(filename, layerlist, purposelist=None, metals_list=None, preprocess
                 all_polygons.via_original_weights.setdefault(layer_to_extract, []).extend(
                   1.0 if f is None else f for f in stored)
               if (merge_polygon_size>0) and metal.is_via:
-                originals = layerpolygons
-                layerpolygons = merge_via_array (layerpolygons, merge_polygon_size)
+                layerpolygons = _merge_layer_vias(metal, layerpolygons, merge_polygon_size, drawn_polygons, metal_islands_cache)
 
-                # merged vias must not connect different metal shapes above or below
-                def neighbor_islands (neighbors):
-                  layernums = tuple(sorted(set(int(n.layernum) for n in neighbors if n.is_metal)))
-                  if layernums not in metal_islands_cache:
-                    polygons = []
-                    for num in layernums:
-                      number, datatype = split_layer_id(num)
-                      for purp in (purposelist if datatype is None else [datatype]):
-                        polygons.extend(LPPpolylist.get((number - layernumber_offset, purp), []))
-                    metal_islands_cache[layernums] = metal_islands(polygons)
-                  return metal_islands_cache[layernums]
-
-                layerpolygons, num_split, num_floating = split_bridging_via_merges(
-                  layerpolygons, originals, neighbor_islands(metal.above), neighbor_islands(metal.below), merge_polygon_size)
-                if num_split > 0:
-                  print(f'Via array merging on {metal.name}: {num_split} merged via region(s) connected '
-                        'different metal shapes above or below, split by metal connectivity')
-                if num_floating > 0:
-                  print(f'Via array merging on {metal.name}: {num_floating} via(s) without metal above and '
-                        'below kept unmerged')
-
-            # cache raw polygons for this layer, so derived layers can use it as an operand
-            layer_polygons_gds[layer_to_extract] = layerpolygons
+            # cache raw polygons for this layer (all its datatypes), so derived layers can use it as an operand
+            layer_polygons_gds[layer_to_extract] = layer_polygons_gds.get(layer_to_extract, []) + list(layerpolygons)
 
             _store_layer_polygons(all_polygons, layerpolygons, layer_to_extract)
+
+    # ----------- derived layers: boolean operations on other layers -----------
+    if derived_layers is not None and len(derived_layers.derived_layers) > 0:
+      resolve_derived_layers(LPPpolylist, derived_layers, layerlist, purposelist, layer_polygons_gds, layernumber_offset, all_polygons,
+                             metals_list, merge_polygon_size, LPPfillfactors, datatypes_read)
 
     # shapes of a stackup layer's number on datatypes that were not read: say so, a wrong datatype is easy to miss
     if metals_list is not None:
@@ -1003,10 +1081,6 @@ def read_gds(filename, layerlist, purposelist=None, metals_list=None, preprocess
           read_text = ', '.join(f'{number}/{dt}' for dt in sorted(read)) or 'nothing'
           skipped_text = ', '.join(f'{number}/{dt} ({len(LPPpolylist[(number, dt)])} polygons)' for dt in skipped)
           print(f'Note: GDS layer {number} ({names}): read {read_text}; in the file but not read: {skipped_text}')
-
-    # ----------- derived layers: boolean operations on other layers -----------
-    if derived_layers is not None and len(derived_layers.derived_layers) > 0:
-      resolve_derived_layers(LPPpolylist, derived_layers, layerlist, purposelist, layer_polygons_gds, layernumber_offset, all_polygons)
 
     '''
     # Re-evaluate bounding box if we have a bounding box specified in GDS file and evaluation is requested
