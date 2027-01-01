@@ -93,8 +93,9 @@
 #              made for (metals_list.simulators, simulator_note()).
 #              TemperatureUnit="C" or "K" on <Table> (schema "4.0"): the unit of its <Point Temperature>; without
 #              it kelvin, as before. thermal_table.points are always in kelvin.
+# 1 Jan 2027:  1.12.1: "MOM" (method of moments) is a known kind of simulation in Simulators="..." on <Stackup>.
 
-__version__ = "1.12.0"
+__version__ = "1.12.1"
 
 import copy
 import os
@@ -230,14 +231,15 @@ def find_unknown_names (substrate_root):
 
 
 # the kinds of simulation a stackup can name in <Stackup Simulators="..."> (schemaVersion 4.0), with the words
-# a message uses for them: FDTD (openEMS), FEM for EM models (Palace, Elmer), FEM for thermal models (Elmer)
-KNOWN_SIMULATORS = {"FDTD": "FDTD", "FEM_EM": "FEM (EM)", "FEM_thermal": "FEM (thermal)"}
+# a message uses for them: FDTD (openEMS), FEM for EM models (Palace, Elmer), MoM (method of moments, planar EM
+# solvers of other tools), FEM for thermal models (Elmer)
+KNOWN_SIMULATORS = {"FDTD": "FDTD", "FEM_EM": "FEM (EM)", "MOM": "MoM", "FEM_thermal": "FEM (thermal)"}
 # the kind of simulation of each simulator, for simulator_note()
 SIMULATOR_KINDS = {"openems": "FDTD", "palace": "FEM_EM", "elmer": "FEM_EM", "elmer_thermal": "FEM_thermal"}
 
 
 def _simulator_kind (name):
-  """FDTD, FEM_EM or FEM_thermal for one of these (any case) or a simulator of SIMULATOR_KINDS, else None."""
+  """FDTD, FEM_EM, MOM or FEM_thermal for one of these (any case) or a simulator of SIMULATOR_KINDS, else None."""
   for kind in KNOWN_SIMULATORS:
     if name.lower() == kind.lower():
       return kind
@@ -266,8 +268,8 @@ def simulator_note (metals_list, simulator):
      among them, else None. Only a warning: the designer chooses the stackup.
   Args:
       metals_list (metal_layers_list): from read_substrate()
-      simulator (string): "FDTD", "FEM_EM" or "FEM_thermal", or a simulator: "openems", "palace", "elmer",
-          "elmer_thermal"
+      simulator (string): "FDTD", "FEM_EM", "MOM" or "FEM_thermal", or a simulator: "openems", "palace",
+          "elmer", "elmer_thermal"
   """
   names = getattr(metals_list, "simulators", None)
   kind = _simulator_kind(simulator)

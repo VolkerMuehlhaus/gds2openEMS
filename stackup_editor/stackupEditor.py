@@ -116,7 +116,7 @@ VARIABLE_TYPE_CHOICES = [VARIABLE_TYPE_AUTO_LABEL, "number", "string"]
 
 # Simulators="..." on <Stackup> (schemaVersion 4.0): the kinds of simulation the reader knows, with the text of
 # their checkbox on the File Description tab
-SIMULATOR_CHECKBOXES = (("FDTD", "FDTD"), ("FEM_EM", "FEM (EM)"), ("FEM_thermal", "FEM (thermal)"))
+SIMULATOR_CHECKBOXES = (("FDTD", "FDTD"), ("FEM_EM", "FEM (EM)"), ("MOM", "MoM"), ("FEM_thermal", "FEM (thermal)"))
 
 VARIABLE_COLUMNS = [
     ("Name", "Name", "text"),
@@ -2175,8 +2175,9 @@ class StackupEditorWindow(QDialog):
         simulators_row = QHBoxLayout()
         simulators_label = QLabel("Made for simulators:")
         simulators_tooltip = ("Optional, saved as Simulators=\"...\" on <Stackup>: FDTD (openEMS), FEM (EM) for "
-                              "Palace and Elmer EM models, FEM (thermal) for thermal models. Setting up a model of a "
-                              "kind that isn't ticked prints a warning. None ticked: the file doesn't say.")
+                              "Palace and Elmer EM models, MoM for planar method of moments solvers, FEM (thermal) for "
+                              "thermal models. Setting up a model of a kind that isn't ticked prints a warning. "
+                              "None ticked: the file doesn't say.")
         simulators_label.setToolTip(simulators_tooltip)
         simulators_row.addWidget(simulators_label)
         self.simulator_checkboxes = {}
