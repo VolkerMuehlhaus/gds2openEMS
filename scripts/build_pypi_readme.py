@@ -8,19 +8,36 @@
 # Regenerate before every build.
 
 import os
+import posixpath
 import re
 import tomllib
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 RAW_BASE = "https://raw.githubusercontent.com/VolkerMuehlhaus/gds2openEMS/main/"
 REPO_URL = "https://github.com/VolkerMuehlhaus/gds2openEMS"
+PAGE_BASE = f"{REPO_URL}/blob/main/"    # GitHub forwards to .../tree/main/ for a folder
 
-def rewrite_relative_links(text):
-    def replace(match):
-        prefix, path = match.group(1), match.group(2)
-        return f"{prefix}({RAW_BASE}{path})"
+def rewrite_relative_links(text, source):
+    # A relative link works on GitHub, not on the PyPI page: make it absolute. source is the file the text comes
+    # from, e.g. doc/CHANGES.md: its links are relative to its folder, and "#heading" is a heading of that file.
+    # Images get the file itself (RAW_BASE), all other links the page on GitHub. Code stays as it is.
+    def absolute(base, target):
+        if re.match(r'[a-z][a-z0-9+.-]*:|//', target, re.IGNORECASE):    # https:, mailto:
+            return target
+        path, anchor, heading = target.partition('#')
+        path = posixpath.normpath(posixpath.join(posixpath.dirname(source), path)) if path else source
+        if not os.path.exists(os.path.join(REPO_ROOT, path)):
+            print(f'WARNING: {source} links to {target}, which does not exist')
+        return f'{base}{path}{anchor}{heading}'
 
-    return re.sub(r'(!?\[[^\]]*\])\(\./([^)]+)\)', replace, text)
+    def rewrite(part):
+        # the images first: an image can be the text of a link, [![alt](image)](page)
+        part = re.sub(r'(!\[[^\]]*\]\()([^)\s]+)', lambda m: m.group(1) + absolute(RAW_BASE, m.group(2)), part)
+        return re.sub(r'(\]\()([^)\s]+)', lambda m: m.group(1) + absolute(PAGE_BASE, m.group(2)), part)
+
+    # code blocks, and code in the text unless it is the text of a link, as in [`FAQ.md`](FAQ.md)
+    code = re.compile(r'(^```.*?^```|(?<!`)`[^`\n]+`(?!`))', re.MULTILINE | re.DOTALL)
+    return ''.join(part if i % 2 else rewrite(part) for i, part in enumerate(code.split(text)))
 
 def extract_intro(readme_text):
     # title is the first line, intro is everything up to (not including) the
@@ -78,11 +95,11 @@ def main():
 
     parts = [
         title,
-        rewrite_relative_links(intro),
+        rewrite_relative_links(intro, 'README.md'),
         f'## Install\n\n    pip install {project_name}',
         f'**Full documentation, installation guide, and usage walkthrough:**\n{REPO_URL}',
         '## Recent changes',
-        rewrite_relative_links(recent_changes),
+        rewrite_relative_links(recent_changes, 'doc/CHANGES.md'),
         f'Full history: [CHANGES.md]({changelog_url})',
     ]
     text = '\n\n'.join(parts)
