@@ -12,7 +12,9 @@ Relaxation (Debye) is the usual description of loss in polymers, laminates and o
 
 ## The fit (`util_debye_fit.fit_wideband_debye()`)
 
-- **Positions of the terms:** 2 per decade, from half a decade below `fstart` to half a decade above `fstop`. With `fstart = 0`, the band starts at 1 % of `fstop`. More terms cost run time and hardly improve the fit.
+- **Number of terms:** 4 for every band. The GPU engine and the new CPU engine of openEMS have a fast loop for up to 4 terms; with more, they use a much slower one.
+- **Positions of the terms:** spread evenly over the band on a logarithmic frequency axis. In a narrow band they reach up to half a decade beyond `fstart` and `fstop`, because the loss tangent falls at the outer terms. The wider the band, the less they reach beyond it, so that the gaps between them don't become too large.
+- **Start of the band:** `fstart`. With `fstart = 0`, it is 1 % of `fstop`. 4 terms cover a ratio `fstop`/`fstart` of up to 400: in a wider band, the fit starts at `fstop`/400, and the loss tangent falls below that.
 - **Strengths of the terms:** a linear least-squares fit, because the positions are fixed.
 - **No negative strengths:** a negative term would amplify, and the simulation could become unstable. The fit (`scipy.optimize.nnls`) excludes that.
 - **Permittivity and loss count equally:** both errors are relative to their own stackup value.
@@ -24,9 +26,10 @@ Loss and permittivity of a material are tied together (Kramers-Kronig relations)
 | Permittivity, tan δ | Band | Terms | Permittivity | tan δ |
 |---|---|---|---|---|
 | 4.3, 0.02 | 1 to 4 GHz | 4 | ±0.9 % | ±1.0 % |
-| 4.2, 0.02 | 0 to 40 GHz | 6 | ±3.0 % | ±3.0 % |
-| 3.38, 0.0027 | 0 to 110 GHz | 6 | ±0.4 % | ±0.6 % |
-| 4.0, 0.05 | 0 to 50 GHz | 6 | ±7.4 % | −6.2 to +8.7 % |
+| 4.2, 0.02 | 0 to 40 GHz | 4 | ±3.0 % | −3.5 to +2.8 % |
+| 3.38, 0.0027 | 0 to 110 GHz | 4 | ±0.4 % | −2.2 to +1.7 % |
+| 4.0, 0.05 | 0 to 50 GHz | 4 | ±7.6 % | −7.4 to +7.8 % |
+| 4.1, 0.01 | 1 to 350 GHz | 4 | ±2.0 % | −3.5 to +3.2 % |
 
 ## Where it is used
 

@@ -32,14 +32,17 @@
 # 05 Oct 2026: initial version, for stackup DielectricLossTangent -> CSPropDebyeMaterial (Ghaith Al-Sabagh)
 # 25 Oct 2026: real part of the fit divided by eps_r once instead of twice
 # 29 Dec 2026: 2 poles per decade, ValueError instead of exit(), scipy only loaded for a fit
+# 02 Jan 2027: 4 poles for every band, so that the GPU engine and the new CPU engine of openEMS stay fast
 
-__version__ = "1.1.0"
+__version__ = "1.2.0"
 
 import numpy as np
 
+N_POLES = 4          # the fast loops of openEMS's 'cpu' and 'gpu' engines take up to 4 poles of a material
+MAX_DECADES = 2.6    # widest band that 4 poles cover well: fstop / 400 .. fstop
 
-def fit_wideband_debye (eps_r, tand, f_start, f_stop, poles_per_decade=2, samples_per_decade=12,
-                         extend_decades=0.5, floor_ratio=1e-2, min_poles=4):
+
+def fit_wideband_debye (eps_r, tand, f_start, f_stop, samples_per_decade=12, floor_ratio=1e-2):
   """Fit a causal multi-pole Debye model that reproduces a material's nominal relative
      permittivity `eps_r` and loss tangent `tand` (as given, frequency-independent, in the
      stackup XML) as closely as possible across [f_start, f_stop].
@@ -65,20 +68,13 @@ def fit_wideband_debye (eps_r, tand, f_start, f_stop, poles_per_decade=2, sample
         contributes negligible energy" - the fit's effective lower edge is then
         `f_stop * floor_ratio` instead, since fitting a flat loss tangent down to literal
         0 Hz is both ill-defined (needs log-spaced poles) and physically meaningless (every
-        real dielectric's loss mechanism eventually turns off at low enough frequency)
+        real dielectric's loss mechanism eventually turns off at low enough frequency).
+        A band wider than MAX_DECADES is fitted in its upper MAX_DECADES only; below, the loss
+        tangent falls with the frequency, as it does below the band with f_start=0
       f_stop (float): highest frequency of interest, in Hz
-      poles_per_decade (int): Debye pole density. More than 2 hardly improves the fit: what is
-        left is mostly the Kramers-Kronig effect described above. Every pole costs run time and
-        memory in every cell of the material
       samples_per_decade (int): frequency points per decade used only to set up the
         least-squares fit itself (not related to the simulation's own frequency sampling)
-      extend_decades (float): the pole ladder (and fit sample points) extend this many extra
-        decades below f_start and above f_stop, so that [f_start, f_stop] itself sits away
-        from the ladder's own edge, where a finite pole count's accuracy is worst
       floor_ratio (float): effective f_start used when the caller passes f_start=0 (see above)
-      min_poles (int): floor on the number of poles, regardless of how narrow [f_start,f_stop]
-        is (a very narrow band still needs a handful of poles to resolve both eps_r and tand
-        simultaneously)
 
   Returns:
       (eps_inf, poles): eps_inf (float) is the material's non-dispersive ("instantaneous")
@@ -106,14 +102,19 @@ def fit_wideband_debye (eps_r, tand, f_start, f_stop, poles_per_decade=2, sample
   if f_lo >= f_stop:
     raise ValueError(f'The loss tangent needs fstart < fstop, got fstart = {f_start}, fstop = {f_stop}')
 
+  f_lo = max(f_lo, f_stop / 10 ** MAX_DECADES)
+
   from scipy.optimize import nnls   # here, so that models without loss tangent don't load scipy
 
-  # pole ladder: log-spaced, extended beyond [f_lo, f_stop] on both ends
+  # pole ladder: log-spaced. In a narrow band it extends beyond [f_lo, f_stop] on both ends, because the
+  # loss tangent falls at the ends of the ladder. The wider the band, the less: else the gaps between the
+  # poles become too large. This rule is close to the best position for 0.3 .. 2.6 decades
+  extend_decades = min(0.5, (MAX_DECADES - np.log10(f_stop / f_lo)) / 4)
   f_lo_fit = f_lo / (10 ** extend_decades)
   f_hi_fit = f_stop * (10 ** extend_decades)
   decades = np.log10(f_hi_fit / f_lo_fit)
 
-  n_poles = max(min_poles, int(np.ceil(decades * poles_per_decade)))
+  n_poles = N_POLES
   pole_freqs = np.logspace(np.log10(f_lo_fit), np.log10(f_hi_fit), n_poles)
   taus = 1.0 / (2 * np.pi * pole_freqs)
 

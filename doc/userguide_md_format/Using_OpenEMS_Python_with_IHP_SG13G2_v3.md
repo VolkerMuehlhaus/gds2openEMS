@@ -552,7 +552,7 @@ The openEMS model includes the `DielectricLossTangent` of each dielectric in the
 
 **Use the GPU engine (`settings['engine'] = 'gpu'`) or the new CPU engine (`'cpu'`).** openEMS needs extra calculations in every cell of a lossy dielectric. The standard engine does them in a single thread, which can make a model many times slower. The other two are much faster here, see [Running on the GPU](#running-on-the-gpu) and [The new CPU engine](#the-new-cpu-engine).
 
-**The loss is right between `fstart` and `fstop`.** openEMS has no loss tangent that is constant over frequency. gds2openEMS describes the dielectric by a sum of relaxation terms (Debye model) instead, fitted to the permittivity and loss tangent of the stackup over the frequency range of the model. With `fstart = 0`, the fit starts at 1 % of `fstop`, and the loss tangent falls below that.
+**The loss is right between `fstart` and `fstop`.** openEMS has no loss tangent that is constant over frequency. gds2openEMS describes the dielectric by a sum of relaxation terms (Debye model) instead, fitted to the permittivity and loss tangent of the stackup over the frequency range of the model. With `fstart = 0`, the fit starts at 1 % of `fstop`, and with a very small `fstart` at `fstop`/400. Below that, the loss tangent falls.
 
 **The permittivity changes slightly with frequency.** In every real material, loss and a falling permittivity belong together, so the model has a little more than the stackup value at `fstart` and a little less at `fstop`. The difference grows with the loss tangent and with the width of the band. Example: FR4 with tan δ = 0.02 is within ±1 % from 1 to 4 GHz, and within ±3 % from 0 to 40 GHz.
 

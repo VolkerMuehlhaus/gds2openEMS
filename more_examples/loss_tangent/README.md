@@ -75,7 +75,7 @@ See [Dielectric loss tangent](../../doc/userguide_md_format/Using_OpenEMS_Python
 | Band | 1–4 GHz |
 | Mesh | 0.11 M cells, 200 µm at the strip edges, PEC boundaries |
 | End criterion | −40 dB |
-| Debye fit | 4 relaxation terms (2 per decade) |
+| Debye fit | 4 relaxation terms |
 
 The textbook formula is Pozar's microstrip dielectric attenuation, α_d = k₀·εr·(ε_eff − 1)·tan δ / (2·√ε_eff·(εr − 1)), with ε_eff taken from the phase of the lossless simulation.
 
