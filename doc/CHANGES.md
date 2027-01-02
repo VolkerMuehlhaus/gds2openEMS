@@ -6,6 +6,7 @@ This is an (incomplete) list of changes and new features.
 
 The main new features of the last months, with the version that brought them:
 
+- **Warning for PML boundaries too close to the layout** (0.13.1)
 - **Loss tangent of dielectrics** from the stackup file in openEMS models (0.13.0)
 - **Stackup format 4.0**: layers for thermal models only, left out of openEMS models; temperature coefficients of metals and resistors; the kinds of simulation a stackup is made for (0.12.0)
 - **More accurate S-parameters** when all ports are simulated; ports found by their number (0.11.0)
@@ -21,13 +22,13 @@ The main new features of the last months, with the version that brought them:
 - **Stackup XML editor**: `stackupEditor` (October)
 - **Resonance estimation**: stop when the result has converged (0.6.2)
 
-## From 2-Jan-2027 (not released yet)
-
-**Fix, `settings['air_around']` ignored by `runOpenEMS()`:** the model had no extra air, without a message. Scripts that call `setupSimulation()` were not affected.
+## 2-Jan-2027 (0.13.1, released 2-Jan-2027)
 
 **New: warning for PML boundaries too close to the layout.** `'PML_8'` absorbs in the 8 outermost mesh cells of a side. If these cells reach into the layout, the simulation can become unstable and never end. The log now names such sides and a value for `settings['air_around']` that is always enough. If the cells are outside of the layout, but in the dielectrics of the chip and not in air, there is a note. The model itself doesn't change. See [Antenna simulation](userguide_md_format/Using_OpenEMS_Python_with_IHP_SG13G2_v3.md#antenna-simulation) ([#100](https://github.com/VolkerMuehlhaus/gds2openEMS/issues/100)).
 
 **Faster models with a loss tangent in a wide frequency band**, for example with `settings['fstart'] = 0`. They were very slow with `settings['engine'] = 'cpu'`, and slower than needed with `'gpu'`, because the loss tangent was described by more than 4 relaxation terms. Now it is always 4. The loss changes slightly, within a few percent, and such models are simulated again. With `fstop` above 400 times `fstart`, the loss tangent is right from `fstop`/400 up. See [Dielectric loss tangent](userguide_md_format/Using_OpenEMS_Python_with_IHP_SG13G2_v3.md#dielectric-loss-tangent).
+
+**Fix, `settings['air_around']` ignored by `runOpenEMS()`:** the model had no extra air, without a message. Scripts that call `setupSimulation()` were not affected.
 
 ## 28-Dec-2026 to 1-Jan-2027 (0.13.0, released 1-Jan-2027)
 
