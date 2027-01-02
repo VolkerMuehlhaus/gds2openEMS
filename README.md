@@ -7,6 +7,7 @@ created for the IHP SG13G2 RFIC technology.
 
 # What's New
 
+- **Warning for PML boundaries too close to the layout**, and much faster models with a loss tangent in a wide frequency band (0.13.1)
 - **Loss tangent of dielectrics** (0.13.0): openEMS models include the `DielectricLossTangent` of the stackup file, so results change for stackups with a value above 0 (the bundled ones have none), see the [microstrip example](./more_examples/loss_tangent/README.md)
 - **Stackup format 4.0** (0.12.0): layers for thermal models only are left out of openEMS models, and `settings['temperature']` builds a model at another temperature, with the temperature coefficients of metals and resistors, see [`XML_stackup_format.md`](./doc/XML_stackup_format.md)
 - **More accurate S-parameters** (0.11.0): when all ports are simulated, the small reflections of the ports that are not excited are taken into account, and ports are found by their number, so the order in which a script adds them doesn't matter
