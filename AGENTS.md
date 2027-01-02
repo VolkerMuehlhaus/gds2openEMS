@@ -293,6 +293,9 @@ without a GPU.
 
 Boundaries (`xmin, xmax, ymin, ymax, zmin, zmax`): `'PEC'`, `'PMC'` (symmetry
 plane), `'MUR'` (absorbing), `'PML_8'` (better absorbing, much slower).
+`'PML_8'` absorbs in the 8 outermost mesh cells: they must be outside of the
+layout, or the simulation can become unstable. If the log warns, add
+`settings['air_around']` with the value it gives.
 Radiating structures and antennas need absorbing boundaries with enough
 distance; shielded structures can use `PEC`.
 

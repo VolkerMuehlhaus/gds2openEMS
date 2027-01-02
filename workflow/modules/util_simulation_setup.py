@@ -21,6 +21,7 @@ import os
 import sys
 import copy
 import json
+import math
 import time
 import socket
 import inspect
@@ -1039,6 +1040,81 @@ def addMesh_to_CSX (CSX, allpolygons, dielectrics_list, metals_list, refined_cel
     return mesh
 
 
+BOX_SIDES = ('xmin', 'xmax', 'ymin', 'ymax', 'zmin', 'zmax')   # the order in settings['Boundaries'] and ['air_around']
+
+
+def _pml_cells (boundary):
+    """Number of absorbing mesh cells of a boundary as openEMS takes it: 8 for 'PML_8' and for 3, else 0."""
+    if isinstance(boundary, str):
+        size = boundary.upper().removeprefix('PML_')
+        return int(size) if size.isdigit() and size != boundary else 0
+    return 8 if boundary == 3 else 0
+
+
+def _is_air (material):
+    return (material is not None and material.type.upper() == 'DIELECTRIC' and material.eps == 1
+            and not material.sigma and not material.tand)
+
+
+def pml_notes (mesh, boundaries, allpolygons, materials_list, dielectrics_list, metals_list, margin, max_cellsize, unit):
+    """
+    Are the absorbing cells of PML boundaries outside of the chip? openEMS takes them from the mesh: the outermost 8
+    cells at a side with 'PML_8'. Nothing keeps them out of the layout, and there the simulation can become unstable: a
+    line with 10 um margin (run_line_full2port.py has 50 um) gained energy without end.
+
+    :param mesh: the finished mesh
+    :param boundaries: six boundaries as in settings['Boundaries'], or None if they are not known
+    :param max_cellsize: largest mesh cell, in geometry units
+    :return: list of lines to print: a warning for sides where the cells reach into the layout, a note for sides where
+             they are outside of the layout, but not all of them in air
+    """
+    if boundaries is None or len(boundaries) != 6:
+        return []
+    cells = [_pml_cells(boundary) for boundary in boundaries]
+    used = [metal for metal in metals_list.metals if metal.is_used]
+    if not any(cells) or not used:
+        return []
+
+    # size of the layout and of the chip (layout and dielectrics other than air), in the order of BOX_SIDES
+    layout = [*allpolygons.get_bounding_box(), min(metal.zmin for metal in used), max(metal.zmax for metal in used)]
+    chip = list(layout)
+    for dielectric in dielectrics_list.dielectrics:
+        if not _is_air(materials_list.get_by_name(dielectric.material)):
+            x1, y1, x2, y2 = dielectric_box_xy(dielectric, allpolygons, get_margins(margin))
+            size = (x1, x2, y1, y2, dielectric.zmin, dielectric.zmax)
+            chip = [(max if side % 2 else min)(chip[side], size[side]) for side in range(6)]
+
+    in_layout, in_chip = [], []
+    for side, count in enumerate(cells):
+        if not count:
+            continue
+        lines = mesh.GetLines('xyz'[side//2], do_sort=True)
+        count = min(count, len(lines) - 1)
+        # how far the inner end of the absorbing cells is inside of the layout or the chip
+        inner, sign = (lines[-1 - count], -1) if side % 2 else (lines[count], 1)
+        for edge, found in ((layout[side], in_layout), (chip[side], in_chip)):
+            if sign*(inner - edge) > 1e-3:
+                found.append((side, sign*(inner - edge)))
+                break
+
+    def text (found):
+        return ', '.join(f'{BOX_SIDES[side]} ({depth*unit*1e6:.1f} um)' for side, depth in found)
+
+    def enough (found):
+        air = math.ceil(max(cells[side] for side, _ in found)*max_cellsize)
+        return f"settings['air_around'] = {air} at these sides is always enough"
+
+    notes = []
+    if in_layout:
+        notes.append('[WARNING] The absorbing cells of the PML boundary reach into the layout, the simulation can be '
+                     f'unstable and never end, or give wrong results: {text(in_layout)}. Add air around the '
+                     f'model: {enough(in_layout)}.')
+    if in_chip:
+        notes.append('Note: the absorbing cells of the PML boundary are not all in air, they reach into the dielectrics '
+                     f'of the chip: {text(in_chip)}. For a chip in air, {enough(in_chip)}.')
+    return notes
+
+
 def addFielddumps_to_CSX (FDTD, CSX, all_field_dumps, allpolygons, metals_list):
 # Add field dumps for time and frequency domain and nf2ff, if any
     if all_field_dumps.count > 0:
@@ -1217,7 +1293,8 @@ def setupSimulation (excite_portnumbers=None,
                      settings=None,
                      fill_factor_correction=False,
                      fstart=None,
-                     fstop=None):
+                     fstop=None,
+                     boundaries=None):
 
     # This is the unction for model creation because we need to create and run separate CSX
     # for each excitation. For S11,S21 we only need to excite port 1, but for S22,S12
@@ -1369,6 +1446,14 @@ def setupSimulation (excite_portnumbers=None,
     # again for every port excitation, but is the same
     meshinfo = util_meshlines.get_mesh_information(mesh)
     _print_once(meshinfo)
+
+    # PML boundaries absorb in the outermost mesh cells: these must be outside of the layout
+    if settings is not None:
+        boundaries = settings.get('Boundaries', boundaries)
+    if boundaries is not None and metals_list is not None:
+        for note in pml_notes(mesh, boundaries, allpolygons, materials_list, dielectrics_list, metals_list, margin,
+                              max_cellsize, unit):
+            _print_once(note)
 
     return FDTD
 
@@ -1677,9 +1762,11 @@ def runOpenEMS (excite_ports, settings):
                                 margin, 
                                 unit, 
                                 xy_mesh_function=util_meshlines.create_xy_mesh_from_polygons,
+                                air_around=settings.get('air_around', 0),
                                 fill_factor_correction=settings.get('fill_factor_correction', False),
                                 fstart=fstart,
-                                fstop=fstop)
+                                fstop=fstop,
+                                boundaries=Boundaries)
             
             runSimulation  ([port.portnumber], 
                                 FDTD, 

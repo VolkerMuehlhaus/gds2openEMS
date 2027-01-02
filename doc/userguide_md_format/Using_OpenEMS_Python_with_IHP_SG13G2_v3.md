@@ -434,10 +434,11 @@ Each dump is positioned by its own GDSII bounding-box layer (like a port), with 
 
 ## Antenna simulation
 
-`workflow/run_dual_dipole.py` demonstrates far-field antenna pattern calculation (based on a 245 GHz dual-dipole design by IHP's Klaus Schmalz et al.). Antenna models differ from the passive-structure examples in three ways:
+`workflow/run_dual_dipole.py` demonstrates far-field antenna pattern calculation (based on a 245 GHz dual-dipole design by IHP's Klaus Schmalz et al.). Antenna models differ from the passive-structure examples in these points:
 
 - All six outer boundaries are absorbing, either `MUR` or `PML_8`, since radiated power must leave the simulation domain rather than reflect back. Using an `'MUR'` boundary with a somewhat larger `air_around`/`margin` is usually faster than a tighter `'PML_8'` box for antenna problems. PML boundaries slow down openEMS a lot!
 - In the simulation setup for this antenna, the optional parameter `air_around` adds additional air spacing all around the model, to ensure proper distance from the absorbing boundaries.
+- `'PML_8'` absorbs in the 8 outermost mesh cells of its side, so these cells must be outside of the layout. If they are not, the simulation can become unstable and never end. The log shows a warning with the sides and a value for `air_around` that is always enough. The air above the chip that is in the stackup counts too. If the cells are in the dielectrics of the chip and not in air, you only get a note: this is fine if the chip is meant to continue there, as in `run_line_full2port.py`, but not for an antenna on a chip in air.
 - An **NF2FF (near-field to far-field) box** is added around the radiator, which openEMS uses after the time-domain solve to compute the radiation pattern:
 
 ```python
