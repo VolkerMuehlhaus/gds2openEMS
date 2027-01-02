@@ -87,7 +87,8 @@ def permittivity(material, f):
 
 
 @pytest.mark.parametrize("eps_r, tand, fstart, fstop, limit", [
-    (4.3, 0.02, 1e9, 4e9, 1.2), (3.38, 0.0027, 0, 110e9, 0.7), (4.1, 0.001, 0, 350e9, 0.5), (4.2, 0.02, 0, 40e9, 3.2)])
+    (4.3, 0.02, 1e9, 4e9, 1.2), (3.38, 0.0027, 0, 110e9, 2.5), (4.1, 0.001, 0, 350e9, 2.5), (4.2, 0.02, 0, 40e9, 3.7),
+    (4.1, 0.01, 1e9, 350e9, 4)])
 def test_fit_is_centered_on_the_stackup_values(eps_r, tand, fstart, fstop, limit):
     eps_inf, poles = fit_wideband_debye(eps_r, tand, fstart, fstop)
     f = np.logspace(np.log10(fstart or fstop / 100), np.log10(fstop), 300)
@@ -97,6 +98,22 @@ def test_fit_is_centered_on_the_stackup_values(eps_r, tand, fstart, fstop, limit
     # the first version of the fit was always above the permittivity and below the loss tangent
     assert abs(real.max() + real.min()) < 0.2 * limit and real.min() < 0 < real.max()
     assert eps_inf >= 1 and all(d > 0 and t > 0 for d, t in poles)
+
+
+@pytest.mark.parametrize("fstart", [90e9, 50e9, 10e9, 1e9, 0.25e9, 10e6, 1, 0])
+def test_never_more_than_four_terms(fstart):
+    """The 'cpu' and 'gpu' engines of openEMS are fast up to 4 terms."""
+    _, poles = fit_wideband_debye(4.1, 0.01, fstart, 100e9)
+    assert 1 <= len(poles) <= 4
+
+
+def test_upper_part_of_a_very_wide_band():
+    """4 terms can't cover it all: fstop / 400 and above is right, below the loss tangent falls."""
+    eps_inf, poles = fit_wideband_debye(4.1, 0.01, 10e6, 100e9)
+    f = np.append(np.logspace(np.log10(0.25e9), 11, 300), 10e6)
+    eps = eps_inf + sum(d / (1 + 2j * np.pi * f * t) for d, t in poles)
+    loss = -eps.imag / eps.real / 0.01
+    assert abs(loss[:-1] - 1).max() < 0.05 and loss[-1] < 0.2
 
 
 def test_plain_materials_without_loss_tangent_in_the_model(tmp_path, capsys):

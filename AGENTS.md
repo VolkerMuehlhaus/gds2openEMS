@@ -287,8 +287,8 @@ list):
 | `z_mesh_function` | `create_z_mesh` | `util_meshlines.create_z_mesh_legacy` reproduces the z mesh before 28-Sep-2026 |
 
 A `DielectricLossTangent` above 0 in the stackup is always included, as Debye
-terms fitted over `fstart`..`fstop` (`util_debye_fit.py`); the log names the
-materials. Very slow with the standard engine: use `engine='gpu'`, or `'cpu'`
+terms (at most 4) fitted over `fstart`..`fstop` (`util_debye_fit.py`); the log
+names the materials. Very slow with the standard engine: use `engine='gpu'`, or `'cpu'`
 without a GPU.
 
 Boundaries (`xmin, xmax, ymin, ymax, zmin, zmax`): `'PEC'`, `'PMC'` (symmetry
